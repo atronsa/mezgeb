@@ -24,7 +24,7 @@ Report privately, by either:
 
 - **GitHub:** [report a vulnerability](https://github.com/atronsa/mezgeb/security/advisories/new)
   (Security → Advisories → Report a vulnerability), or
-- **Email:** dagimcoder@gmail.com, with "Mezgeb security" in the subject.
+- **Email:** security@mezgeb.io, with "Mezgeb security" in the subject.
 
 Please include:
 
