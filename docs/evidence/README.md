@@ -42,4 +42,4 @@ Files are named `<step>-<topic>.md`, for example
 | 2.13 | [Gaps, conflicts, expiry, rejections and disputes](2.13-offline-conflicts-and-expiry.md) | Passed; late receipts follow ADR-0019's loss policy, not suspense |
 | 2.14 | [Offline deterministic simulation](2.14-offline-simulation.md) | Accepted (2026-12-01); planted bugs caught, seeds reproduce across machines, 14 consecutive clean nightly runs (2026-11-18 to 2026-12-01) |
 | 2.15 | [Reconciliation (internal, external, offline)](2.15-reconciliation.md) | Passed; every planted break found, zero false matches, a million items in under two minutes |
-| 2.16 | [Phase 2 security review and exit](2.16-phase-2-security-review-and-exit.md) | Review passed: no open high or critical finding, every abuse case passes; 2.14's 14 clean nights are in (2026-12-01), so the Phase 2 gate is unblocked; `v0.2.0-functional` not yet tagged |
+| 2.16 | [Phase 2 security review and exit](2.16-phase-2-security-review-and-exit.md) | Review passed and Phase 2 gate met: no open high or critical finding, every abuse case passes, 2.14's 14 clean nights in (2026-12-01); tagged `v0.2.0-functional` (M2) |
