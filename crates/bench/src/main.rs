@@ -200,7 +200,7 @@ fn parse(args: &[String]) -> Result<Config> {
         workload: false,
         merchants: 1_000,
         zipf: 1.0,
-        mix: "payment=70,read=20,reversal=10".to_owned(),
+        mix: "payment=60,hold=15,read=15,reversal=10".to_owned(),
     };
     let mut args = args.iter().skip(1);
     while let Some(flag) = args.next() {

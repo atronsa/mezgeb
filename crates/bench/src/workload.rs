@@ -2,8 +2,8 @@
 //!
 //! The baseline benchmark (`main.rs`) drives raw postings against either
 //! uniform accounts or one hot account. A real platform instead mixes
-//! **payments, reversals and reads**, and its payees are not uniform: a few
-//! popular merchants take most of the traffic and serialise on their own
+//! **payments, holds, reversals and reads**, and its payees are not uniform: a
+//! few popular merchants take most of the traffic and serialise on their own
 //! account row. This module produces that workload.
 //!
 //! It is **pure and deterministic**: given a seed it yields a reproducible
@@ -16,10 +16,9 @@
 //! The baseline is untouched: this is an additive mode, selected with
 //! `--workload realistic`, so both benchmarks remain for regression comparison.
 //!
-//! **Staged:** holds and offline receipt sync are named in the targets
-//! document's mix but added in the next increment (they need escrow/device
-//! setup and a database run to validate); this increment covers the online
-//! payment, reversal and read paths.
+//! **Staged:** offline receipt sync is named in the targets document's mix but
+//! added in a later increment (it needs device/voucher setup and a database
+//! run to validate); this covers the payment, hold, reversal and read paths.
 
 use crate::Rng;
 
@@ -31,6 +30,8 @@ type Result<T> = std::result::Result<T, Error>;
 pub(crate) enum OpKind {
     /// A payment from a customer wallet to a (Zipf-popular) merchant.
     Payment,
+    /// A hold on a customer wallet, then captured to the merchant or released.
+    Hold,
     /// A reversal of one of this worker's earlier payments.
     Reversal,
     /// A balance read of a (Zipf-popular) merchant account.
@@ -38,11 +39,17 @@ pub(crate) enum OpKind {
 }
 
 impl OpKind {
-    pub(crate) const ALL: [OpKind; 3] = [OpKind::Payment, OpKind::Reversal, OpKind::Read];
+    pub(crate) const ALL: [OpKind; 4] = [
+        OpKind::Payment,
+        OpKind::Hold,
+        OpKind::Reversal,
+        OpKind::Read,
+    ];
 
     pub(crate) fn name(self) -> &'static str {
         match self {
             OpKind::Payment => "payment",
+            OpKind::Hold => "hold",
             OpKind::Reversal => "reversal",
             OpKind::Read => "read",
         }
@@ -104,12 +111,12 @@ pub(crate) struct Mix {
 }
 
 impl Mix {
-    /// The default realistic mix: online payments dominate, with reads and
-    /// some reversals. Holds and offline sync are staged. Used by the tests;
-    /// the runnable default lives in `main.rs`'s `Config`.
+    /// The default realistic mix: payments dominate, with holds, reads and
+    /// some reversals. Offline sync is staged. Used by the tests; the runnable
+    /// default lives in `main.rs`'s `Config`.
     #[cfg(test)]
     pub(crate) fn default_realistic() -> Mix {
-        Mix::parse("payment=70,read=20,reversal=10").expect("the default mix is valid")
+        Mix::parse("payment=60,hold=15,read=15,reversal=10").expect("the default mix is valid")
     }
 
     /// Parses `kind=weight,kind=weight,...`, e.g. `payment=70,read=30`.
@@ -125,7 +132,7 @@ impl Mix {
                 .ok_or_else(|| format!("expected kind=weight, got {part:?}"))?;
             let kind = OpKind::parse(name.trim()).ok_or_else(|| {
                 format!(
-                    "unknown op {:?}; use payment, reversal or read",
+                    "unknown op {:?}; use payment, hold, reversal or read",
                     name.trim()
                 )
             })?;

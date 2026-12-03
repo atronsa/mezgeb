@@ -20,12 +20,13 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use mezgeb_core::{
-    ActorId, Authorization, Chart, EntryDraft, EntryId, IdempotencyKey, Ledger, LedgerError,
-    ReasonCode,
+    AccountId, ActorId, Authorization, Chart, EntryDraft, EntryId, HoldId, IdempotencyKey, Ledger,
+    LedgerError, PositiveAmount, ReasonCode, Timestamp,
 };
 use mezgeb_engine::{
-    MIGRATOR, PgStore, PostOptions, PostRequest, RetryStats, Scope, VerifyOptions, get_account,
-    post_entry_with, reverse_entry_with, verify,
+    CaptureHold, HoldRequest, MIGRATOR, PgStore, PlaceHold, PostOptions, PostRequest, RetryStats,
+    Scope, VerifyOptions, capture_hold, get_account, place_hold, post_entry_with, release_hold,
+    reverse_entry_with, verify,
 };
 use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
 use sqlx::{Connection, Executor, PgConnection, PgPool};
@@ -55,14 +56,13 @@ fn request(id: EntryId, key: &str, draft: EntryDraft) -> Result<PostRequest> {
 }
 
 /// Opens the bank, the merchants and the wallets, and funds each wallet.
-async fn setup(pool: &PgPool, wallets: u64, merchants: u64) -> Result<()> {
-    let chart = Arc::new(Chart::from_toml(CHART)?);
+async fn setup(pool: &PgPool, chart: &Arc<Chart>, wallets: u64, merchants: u64) -> Result<()> {
     let mut store = PgStore::new(pool.clone(), client()?);
-    store.open_account(bank()?, &chart, "1010").await?;
+    store.open_account(bank()?, chart, "1010").await?;
     let mut tasks = Vec::new();
     for task in 0..SETUP_TASKS {
         let pool = pool.clone();
-        let chart = Arc::clone(&chart);
+        let chart = Arc::clone(chart);
         tasks.push(tokio::spawn(async move {
             let mut store = PgStore::new(pool.clone(), client()?);
             for n in (task..merchants).step_by(SETUP_TASKS as usize) {
@@ -115,6 +115,7 @@ enum Outcome {
 /// later reversal can undo it.
 async fn execute(
     pool: &PgPool,
+    chart: &Chart,
     options: &PostOptions,
     op: Op,
     kind: OpKind,
@@ -171,6 +172,71 @@ async fn execute(
                 Err(error) => Err(Box::new(error)),
             }
         }
+        OpKind::Hold => {
+            // Each hold needs its own escrow account: the engine requires the
+            // held account to be pristine (no prior activity), unused by any
+            // other hold, and of the same type as the source. A fresh
+            // sub-account under the customer-wallet control (2010, liability)
+            // meets all three, so no chart change is needed.
+            let escrow_uuid = Uuid::now_v7();
+            let escrow: AccountId = escrow_uuid.to_string().parse()?;
+            let mut store = PgStore::new(pool.clone(), client()?);
+            store
+                .open_account(
+                    escrow,
+                    chart,
+                    &format!("2010:cust-e{}", escrow_uuid.simple()),
+                )
+                .await?;
+            let hold = HoldId::from_uuid(Uuid::now_v7())?;
+            let amount = PositiveAmount::new(etb(op.amount))?;
+            let place = PlaceHold {
+                hold,
+                account: wallet(op.payer)?,
+                held: escrow,
+                amount,
+                // Ledger time, not wall clock; far enough ahead that the
+                // capture below is always within the hold's life.
+                expires_at: Timestamp::from_micros(1_000_000_000_000),
+            };
+            let place_req = HoldRequest {
+                entry_id: EntryId::from_uuid(Uuid::now_v7())?,
+                client_id: client()?,
+                idempotency_key: IdempotencyKey::new(format!("hp-{escrow_uuid}"))?,
+            };
+            match place_hold(&mut conn, &place_req, place, options).await {
+                Ok(_) => {}
+                Err(LedgerError::Busy) => return Ok(Outcome::Busy),
+                Err(error) => return Err(Box::new(error)),
+            }
+            // Capture to the merchant, or release back to the wallet.
+            let end_uuid = Uuid::now_v7();
+            let end_req = HoldRequest {
+                entry_id: EntryId::from_uuid(end_uuid)?,
+                client_id: client()?,
+                idempotency_key: IdempotencyKey::new(format!("he-{end_uuid}"))?,
+            };
+            let ended = if op.amount % 2 == 0 {
+                let capture = CaptureHold {
+                    hold,
+                    destination: merchant(op.merchant)?,
+                    amount,
+                    now: Timestamp::from_micros(2),
+                };
+                capture_hold(&mut conn, &end_req, capture, options)
+                    .await
+                    .map(|_| ())
+            } else {
+                release_hold(&mut conn, &end_req, hold, options)
+                    .await
+                    .map(|_| ())
+            };
+            match ended {
+                Ok(()) => Ok(Outcome::Done),
+                Err(LedgerError::Busy) => Ok(Outcome::Busy),
+                Err(error) => Err(Box::new(error)),
+            }
+        }
         OpKind::Read => {
             get_account(&mut conn, merchant(op.merchant)?).await?;
             Ok(Outcome::Done)
@@ -189,6 +255,7 @@ struct Sample {
 
 async fn worker(
     pool: PgPool,
+    chart: Arc<Chart>,
     config: Arc<Config>,
     workload: Arc<Workload>,
     id: u64,
@@ -229,7 +296,7 @@ async fn worker(
             OpKind::Reversal if recent.is_empty() => OpKind::Payment,
             kind => kind,
         };
-        let outcome = execute(&pool, &options, op, kind, &mut recent).await;
+        let outcome = execute(&pool, &chart, &options, op, kind, &mut recent).await;
         let latency = due.elapsed();
         let measured = due >= window.measure_from;
         match outcome {
@@ -313,12 +380,15 @@ async fn run_one(config: &Arc<Config>, workload: &Arc<Workload>) -> Result<Reali
             PgConnection::connect_with(&role(&admin, &database, "mezgeb_owner")).await?;
         MIGRATOR.run(&mut owner).await?;
         owner.close().await?;
+        // A hold op opens a fresh escrow account while holding its own
+        // connection, so a worker may need two at once: size the pool for it.
         let pool = PgPoolOptions::new()
-            .max_connections(u32::try_from(config.workers.max(SETUP_TASKS))?)
+            .max_connections(u32::try_from((config.workers * 2).max(SETUP_TASKS))?)
             .connect_with(role(&admin, &database, "mezgeb_app"))
             .await?;
         signer().register(&mut *pool.acquire().await?).await?;
-        setup(&pool, config.wallets, config.merchants).await?;
+        let chart = Arc::new(Chart::from_toml(CHART)?);
+        setup(&pool, &chart, config.wallets, config.merchants).await?;
 
         let mut statements = None;
         if config.statements {
@@ -344,6 +414,7 @@ async fn run_one(config: &Arc<Config>, workload: &Arc<Workload>) -> Result<Reali
             .map(|id| {
                 tokio::spawn(worker(
                     pool.clone(),
+                    Arc::clone(&chart),
                     Arc::clone(config),
                     Arc::clone(workload),
                     id,
