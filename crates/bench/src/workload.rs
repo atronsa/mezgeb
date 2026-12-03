@@ -16,9 +16,10 @@
 //! The baseline is untouched: this is an additive mode, selected with
 //! `--workload realistic`, so both benchmarks remain for regression comparison.
 //!
-//! **Staged:** offline receipt sync is named in the targets document's mix but
-//! added in a later increment (it needs device/voucher setup and a database
-//! run to validate); this covers the payment, hold, reversal and read paths.
+//! This covers the payment, hold, reversal and read paths. **Offline receipt
+//! sync is deliberately not driven here**: its correctness is already covered
+//! by step 2.14's deterministic simulation, and reaching it would duplicate the
+//! offline settlement subsystem. See `docs/perf/increment-2-validation.md`.
 
 use crate::Rng;
 

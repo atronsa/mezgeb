@@ -97,6 +97,12 @@ mix; placeholders below.
 | Reversal / refund | 10% | reversing entry | As a posting, against an earlier one |
 | Administrative (period ops, adjustments) | 5% | template / raw-line adjustment | Rare; maker-checker |
 
+This table is the **demand model** for real traffic. The benchmark drives the
+online subset of it — payment, hold, reversal and read; **offline sync and
+admin are not driven by the benchmark** (offline is covered by step 2.14, admin
+is rare and maker-checker). The runnable mix defaults to
+`payment=60,hold=15,read=15,reversal=10` and is set with `--mix`.
+
 **Merchant skew.** Payees are drawn from `M` merchants by a **Zipf(`s`)**
 distribution, so the most popular merchant receives a large, contention-heavy
 share while the long tail is nearly uniform. This replaces the baseline's
@@ -147,9 +153,13 @@ exceed v1 on the same scenarios.
   operation mix (`--mix`) with Zipf(`s`) merchant selection (`--zipf`,
   `--merchants`) — the realistic workload. The existing uniform/hot scenarios
   are untouched and remain the default, for continuity and regression
-  comparison with v1. **Increment 1** covers the online payment, reversal and
-  read paths; **holds and offline receipt sync** (§4) are added in increment 2,
-  with a database run to validate them.
+  comparison with v1. The benchmark drives the **online** paths — payment,
+  hold, reversal and read (increments 1 and 2, validated against PostgreSQL).
+  **Offline receipt sync is deferred from the benchmark**: its correctness is
+  already covered by [step 2.14](../evidence/2.14-offline-simulation.md), and
+  its throughput, if needed, is best measured by extending 2.14's offline
+  harness rather than rebuilding the offline subsystem here (see
+  [increment-2 validation](increment-2-validation.md#offline-receipt-sync--deferred-from-this-benchmark-decision-2026-12-03)).
 - **Reproducibility:** each scenario run `--runs` times; throughput spread
   `(max − min) / mean` must stay **< 10%** (as in v1).
 - **Soak:** a 1-hour run at T1 with no latency drift and no growth in

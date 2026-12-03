@@ -40,11 +40,27 @@ a fresh escrow account — keeps the ledger verifiable even when holds are half
 the workload. The escrow/capture/release accounting balances; no stranded
 escrow.
 
-## Offline receipt sync — pending
+## Offline receipt sync — deferred from this benchmark (decision 2026-12-03)
 
-To be built next, reusing `mezgeb-offline` (`Receipt`, `SecretKey`, `Voucher`)
-as the sim does: register devices, issue vouchers, sign receipts and
-`ingest_receipt`. Validated against PostgreSQL and documented here when done.
+Offline sync is **not** driven by the 3.01 benchmark. Reaching `ingest_receipt`
+needs a full offline subsystem — an `OfflineBooks` settlement impl, the fee
+(`4010`) and loss (`5030`) accounts plus escrow, an issuer key, device
+registration, voucher issuance, and signed/chained receipts — which already
+exists in three places (the production `TemplateBooks`, the sim's `SimBooks`,
+the engine's `TestBooks`). Rebuilding it in the benchmark would duplicate that
+logic and risk drifting from production behaviour.
+
+More to the point, **offline *correctness* is already validated exhaustively by
+[step 2.14](../evidence/2.14-offline-simulation.md)** — the deterministic
+simulation of the offline fleet at scale (clones, gaps, conflicts, late
+receipts, crashes) with per-step invariant checking (14 clean nights, accepted).
+The benchmark's only marginal value for offline would be *cost under load*.
+
+Therefore: the 3.01 benchmark measures the **online** paths (payment, hold,
+reversal, read). If offline **throughput** is wanted later, it is best measured
+by adding timing to 2.14's existing PostgreSQL harness (`crates/sim/src/offline/pg.rs`),
+which already has the issuer, device fleet, voucher issuance and receipt
+machinery — not by re-implementing it here.
 
 ## Still separate (later work)
 
