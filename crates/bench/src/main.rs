@@ -61,12 +61,14 @@ use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
 use sqlx::{Connection, Executor, PgConnection, PgPool};
 use uuid::Uuid;
 
+mod realistic;
 mod recon;
+mod workload;
 
-type Error = Box<dyn std::error::Error + Send + Sync>;
-type Result<T> = std::result::Result<T, Error>;
+pub(crate) type Error = Box<dyn std::error::Error + Send + Sync>;
+pub(crate) type Result<T> = std::result::Result<T, Error>;
 
-const CHART: &str = r#"
+pub(crate) const CHART: &str = r#"
 name = "Benchmark chart"
 currency = "ETB"
 
@@ -95,10 +97,10 @@ status = "active"
 "#;
 
 /// Each wallet's opening deposit, in santim: far more than a run can spend.
-const DEPOSIT: i64 = 1_000_000_000_000;
+pub(crate) const DEPOSIT: i64 = 1_000_000_000_000;
 
 /// Connections used to open and fund the accounts.
-const SETUP_TASKS: u64 = 16;
+pub(crate) const SETUP_TASKS: u64 = 16;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Scenario {
@@ -151,23 +153,32 @@ impl Scenario {
 }
 
 #[derive(Debug, Clone)]
-struct Config {
-    database_url: String,
-    workers: u64,
-    warmup: u64,
-    seconds: u64,
-    runs: u64,
-    wallets: u64,
-    rate: Option<u64>,
-    scenarios: Vec<Scenario>,
-    statements: bool,
+pub(crate) struct Config {
+    pub(crate) database_url: String,
+    pub(crate) workers: u64,
+    pub(crate) warmup: u64,
+    pub(crate) seconds: u64,
+    pub(crate) runs: u64,
+    pub(crate) wallets: u64,
+    pub(crate) rate: Option<u64>,
+    pub(crate) scenarios: Vec<Scenario>,
+    pub(crate) statements: bool,
     /// Reconcile this many items instead of posting (step 2.15).
-    recon: Option<usize>,
+    pub(crate) recon: Option<usize>,
+    /// Run the realistic workload (step 3.01) instead of the baseline
+    /// scenarios: a configurable mix with Zipf-skewed merchants.
+    pub(crate) workload: bool,
+    /// Realistic workload: number of merchants (Zipf-popular payees).
+    pub(crate) merchants: u64,
+    /// Realistic workload: Zipf skew of merchant popularity (0 is uniform).
+    pub(crate) zipf: f64,
+    /// Realistic workload: the operation mix.
+    pub(crate) mix: String,
 }
 
 /// The benchmark's signing key: postings sign their receipts as the
 /// service's do (ADR-0018), so the cost of signing is measured.
-fn signer() -> Arc<mezgeb_engine::Signer> {
+pub(crate) fn signer() -> Arc<mezgeb_engine::Signer> {
     static SIGNER: std::sync::OnceLock<Arc<mezgeb_engine::Signer>> = std::sync::OnceLock::new();
     SIGNER
         .get_or_init(|| Arc::new(mezgeb_engine::Signer::from_seed([0xbe; 32])))
@@ -186,6 +197,10 @@ fn parse(args: &[String]) -> Result<Config> {
         scenarios: Scenario::ALL.to_vec(),
         statements: false,
         recon: None,
+        workload: false,
+        merchants: 1_000,
+        zipf: 1.0,
+        mix: "payment=60,hold=15,read=15,reversal=10".to_owned(),
     };
     let mut args = args.iter().skip(1);
     while let Some(flag) = args.next() {
@@ -203,6 +218,15 @@ fn parse(args: &[String]) -> Result<Config> {
             "--wallets" => config.wallets = value.parse()?,
             "--rate" => config.rate = Some(value.parse()?),
             "--recon" => config.recon = Some(value.parse()?),
+            "--workload" => {
+                if value != "realistic" {
+                    return Err(format!("unknown workload {value}; use realistic").into());
+                }
+                config.workload = true;
+            }
+            "--merchants" => config.merchants = value.parse()?,
+            "--zipf" => config.zipf = value.parse()?,
+            "--mix" => config.mix = value.clone(),
             "--scenarios" => {
                 config.scenarios = value
                     .split(',')
@@ -224,18 +248,21 @@ fn parse(args: &[String]) -> Result<Config> {
     if config.rate == Some(0) {
         return Err("--rate must be at least 1".into());
     }
+    if config.workload && config.merchants == 0 {
+        return Err("--merchants must be at least 1".into());
+    }
     Ok(config)
 }
 
-fn uuid7(n: u64) -> String {
+pub(crate) fn uuid7(n: u64) -> String {
     format!("00000000-0000-7000-8000-{n:012x}")
 }
 
-fn client() -> Result<ClientId> {
+pub(crate) fn client() -> Result<ClientId> {
     Ok(uuid7(0xbe4c).parse()?)
 }
 
-fn bank() -> Result<AccountId> {
+pub(crate) fn bank() -> Result<AccountId> {
     Ok(uuid7(1).parse()?)
 }
 
@@ -244,19 +271,19 @@ fn hot() -> Result<AccountId> {
 }
 
 /// Wallet `n`, from 0.
-fn wallet(n: u64) -> Result<AccountId> {
+pub(crate) fn wallet(n: u64) -> Result<AccountId> {
     Ok(uuid7(0x10_000 + n).parse()?)
 }
 
-fn etb(amount: i64) -> Money {
+pub(crate) fn etb(amount: i64) -> Money {
     Money::from_minor(amount, Currency::ETB)
 }
 
 /// SplitMix64: a small, fast random sequence per worker.
-struct Rng(u64);
+pub(crate) struct Rng(pub(crate) u64);
 
 impl Rng {
-    fn next(&mut self) -> u64 {
+    pub(crate) fn next(&mut self) -> u64 {
         self.0 = self.0.wrapping_add(0x9e37_79b9_7f4a_7c15);
         let mut z = self.0;
         z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
@@ -264,8 +291,13 @@ impl Rng {
         z ^ (z >> 31)
     }
 
-    fn below(&mut self, bound: u64) -> u64 {
+    pub(crate) fn below(&mut self, bound: u64) -> u64 {
         self.next() % bound
+    }
+
+    /// A uniform `f64` in `[0, 1)`, from the top 53 bits.
+    pub(crate) fn unit(&mut self) -> f64 {
+        (self.next() >> 11) as f64 / (1u64 << 53) as f64
     }
 
     /// Four different wallets.
@@ -317,7 +349,7 @@ fn request(key: String, draft: EntryDraft) -> Result<PostRequest> {
     ))
 }
 
-fn role(admin: &PgConnectOptions, database: &str, name: &str) -> PgConnectOptions {
+pub(crate) fn role(admin: &PgConnectOptions, database: &str, name: &str) -> PgConnectOptions {
     admin
         .clone()
         .database(database)
@@ -373,10 +405,10 @@ async fn setup(pool: &PgPool, wallets: u64) -> Result<()> {
 
 /// When a worker starts posting, when counting starts and when it stops.
 #[derive(Debug, Clone, Copy)]
-struct Window {
-    start: Instant,
-    measure_from: Instant,
-    end: Instant,
+pub(crate) struct Window {
+    pub(crate) start: Instant,
+    pub(crate) measure_from: Instant,
+    pub(crate) end: Instant,
 }
 
 #[derive(Debug, Default)]
@@ -482,7 +514,7 @@ impl RunResult {
     }
 }
 
-fn percentile(sorted: &[u64], p: f64) -> u64 {
+pub(crate) fn percentile(sorted: &[u64], p: f64) -> u64 {
     if sorted.is_empty() {
         return 0;
     }
@@ -490,7 +522,7 @@ fn percentile(sorted: &[u64], p: f64) -> u64 {
     sorted[index.min(sorted.len() - 1)]
 }
 
-fn ms(micros: u64) -> String {
+pub(crate) fn ms(micros: u64) -> String {
     format!("{:.1} ms", micros as f64 / 1_000.0)
 }
 
@@ -659,6 +691,9 @@ async fn run(config: Config) -> Result<bool> {
     if let Some(items) = config.recon {
         return recon::run(&config.database_url, items).await;
     }
+    if config.workload {
+        return realistic::run(config).await;
+    }
     let config = Arc::new(config);
     let mut admin = PgConnection::connect(&config.database_url).await?;
     let version: String = sqlx::query_scalar("SHOW server_version")
@@ -785,6 +820,22 @@ mod tests {
         assert!(parse(&args("--workers 4")).is_err());
         assert!(parse(&args("--database-url x --scenarios 3-hot")).is_err());
         assert!(parse(&args("--database-url x --wallets 4")).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn realistic_options_are_parsed() -> Result<()> {
+        let config = parse(&args(
+            "--database-url postgres://x --workload realistic --merchants 5000 --zipf 1.2 \
+             --mix payment=80,read=20",
+        ))?;
+        assert!(config.workload);
+        assert_eq!(config.merchants, 5_000);
+        assert!((config.zipf - 1.2).abs() < 1e-9);
+        assert_eq!(config.mix, "payment=80,read=20");
+        // The baseline defaults are untouched when --workload is absent.
+        assert!(!parse(&args("--database-url x"))?.workload);
+        assert!(parse(&args("--database-url x --workload zoom")).is_err());
         Ok(())
     }
 
