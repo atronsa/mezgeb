@@ -152,8 +152,10 @@ async fn execute(
                 .pop()
                 .ok_or("reversal chosen with no payment to reverse")?;
             let uuid = Uuid::now_v7();
+            // `booking_error` is a reversal reason code (REASON_CODES); the
+            // engine rejects a code that is not valid for a reversal.
             let authorization = Authorization {
-                reason: ReasonCode::new("benchmark")?,
+                reason: ReasonCode::new("booking_error")?,
                 requested_by: ActorId::new("bench:worker")?,
                 approved_by: None,
             };
