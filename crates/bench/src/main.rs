@@ -49,6 +49,12 @@
 //! 3600), `--bucket-secs` to the interval (e.g. 60), and `--metrics-out` to
 //! write JSON for `tools/soak-dashboard/`. See `soak.rs`.
 //!
+//! **`--load`** instead bulk-loads a large dataset for step 3.02 index and
+//! query-plan work: it (re)creates a persistent database (`--load-db`,
+//! default `mezgeb_load`) and `COPY`s `--entries` synthetic entries (two lines
+//! each) into it with the triggers suspended, then validates and `ANALYZE`s.
+//! See `load.rs`.
+//!
 //! The URL is a superuser's, used to create and drop the databases. The
 //! roles from `db/init` must exist, with passwords equal to their names.
 
@@ -68,6 +74,7 @@ use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
 use sqlx::{Connection, Executor, PgConnection, PgPool};
 use uuid::Uuid;
 
+mod load;
 mod realistic;
 mod recon;
 mod soak;
@@ -190,6 +197,16 @@ pub(crate) struct Config {
     pub(crate) bucket_secs: u64,
     /// Soak: write the time series as JSON to this path, for the dashboard.
     pub(crate) metrics_out: Option<String>,
+    /// Bulk-load a large dataset (step 3.02) instead of running a benchmark:
+    /// COPY a synthetic journal straight into a persistent database, with the
+    /// per-row and balance triggers suspended, so index and query-plan work
+    /// has a 100M-line table to measure against. See `load.rs`.
+    pub(crate) load: bool,
+    /// Load: number of journal entries to generate (each is two lines, so the
+    /// line count is twice this).
+    pub(crate) load_entries: u64,
+    /// Load: the persistent database to (re)create and fill.
+    pub(crate) load_db: String,
 }
 
 /// The benchmark's signing key: postings sign their receipts as the
@@ -220,6 +237,9 @@ fn parse(args: &[String]) -> Result<Config> {
         soak: false,
         bucket_secs: 60,
         metrics_out: None,
+        load: false,
+        load_entries: 1_000_000,
+        load_db: "mezgeb_load".to_owned(),
     };
     let mut args = args.iter().skip(1);
     while let Some(flag) = args.next() {
@@ -229,6 +249,10 @@ fn parse(args: &[String]) -> Result<Config> {
         }
         if flag == "--soak" {
             config.soak = true;
+            continue;
+        }
+        if flag == "--load" {
+            config.load = true;
             continue;
         }
         let value = args.next().ok_or(format!("{flag} needs a value"))?;
@@ -252,6 +276,8 @@ fn parse(args: &[String]) -> Result<Config> {
             "--mix" => config.mix = value.clone(),
             "--bucket-secs" => config.bucket_secs = value.parse()?,
             "--metrics-out" => config.metrics_out = Some(value.clone()),
+            "--entries" => config.load_entries = value.parse()?,
+            "--load-db" => config.load_db = value.clone(),
             "--scenarios" => {
                 config.scenarios = value
                     .split(',')
@@ -285,6 +311,14 @@ fn parse(args: &[String]) -> Result<Config> {
         }
         if config.bucket_secs == 0 {
             return Err("--bucket-secs must be at least 1".into());
+        }
+    }
+    if config.load {
+        if config.load_entries == 0 {
+            return Err("--entries must be at least 1".into());
+        }
+        if config.load_db.is_empty() {
+            return Err("--load-db must not be empty".into());
         }
     }
     Ok(config)
@@ -733,6 +767,9 @@ async fn run(config: Config) -> Result<bool> {
     }
     if config.soak {
         return soak::run(config).await;
+    }
+    if config.load {
+        return load::run(config).await;
     }
     if config.workload {
         return realistic::run(config).await;
