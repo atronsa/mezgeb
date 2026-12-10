@@ -1,20 +1,12 @@
 # Checks that every pull request title follows Conventional Commits, such as
-# "feat: add holds" or "fix(engine): retry on deadlock".
+# "feat: add holds" or "fix(engine): retry on deadlock". Pull requests are
+# squash-merged, so the title becomes the commit message on main.
 #
-# Pull requests are merged with "Squash and merge", and the title becomes the
-# commit message on main, so the title is what the history will say.
-#
-# This runs on the `pull_request` event and checks the title with a plain shell
-# step — no external action. The history here is worth recording: the check
-# used amannn/action-semantic-pull-request on `pull_request_target`, and from
-# 2026-12-03 every run failed at startup ("workflow file issue"). Replacing the
-# action with an inline step did not help, which proved the cause was the
-# `pull_request_target` dispatch itself in this repository, not the action or
-# its node runtime. `pull_request` dispatches normally here (ci.yml uses it),
-# and a title check needs nothing `pull_request_target` offers: it only reads
-# the title from the event payload and checks out no code, so it needs neither a
-# write token nor base-branch context. Fork pull requests are still covered —
-# `pull_request` runs the check with a read-only token, which is all it needs.
+# It runs on `pull_request` with a plain inline shell step — no external action.
+# It deliberately avoids `pull_request_target`, whose runs failed at startup in
+# this repo from 2026-12-03; a title check needs nothing that event offers (it
+# only reads the title from the event payload and checks out no code). See PRs
+# #183 and #185 for the full history.
 #
 # The title is read from an environment variable, never interpolated into the
 # script, so a crafted title cannot inject shell.
