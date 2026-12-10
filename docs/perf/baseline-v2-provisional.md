@@ -15,11 +15,11 @@
 
 | | |
 |---|---|
-| Date | 2026-12-03 |
+| Date | 2026-12-03 (closed-loop capacity + bottleneck evidence); 2026-12-10 (open-loop latency sweep) |
 | Hardware | Developer machine, **not reference** |
-| Database | PostgreSQL 18.6 (`postgres:18-alpine`), local `compose.yaml` on `localhost:55432`, Docker Desktop (engine 29.9.3), Windows 11 |
+| Database | PostgreSQL 18.6 (`postgres:18-alpine`), local `compose.yaml` on `localhost:55432`, Docker Desktop (engine 29.x), Windows 11, `shared_buffers=128MB`, `max_connections=100` |
 | Binary | `cargo build --release -p mezgeb-bench` |
-| Workload | `--workload realistic`, mix `payment=60,hold=15,read=15,reversal=10`, 1000 wallets, 1000 merchants, Zipf 1.0, closed loop, 32 workers, 5 s warm-up |
+| Workload | `--workload realistic`, mix `payment=60,hold=15,read=15,reversal=10`, 1000 wallets, 1000 merchants, Zipf 1.0, 5 s warm-up. Closed loop (capacity): 32 workers. Open loop (latency sweep): 40 workers, `--rate` 10–75, 15 s measured, 2 runs each |
 
 ## Provisional throughput and latency
 
@@ -104,8 +104,73 @@ their starting point:
   rows are exactly its subject; options include chain sharding/batching and
   reducing time held under the account lock.
 
+## Provisional latency vs targets — open-loop sweep (2026-12-10)
+
+The 2026-12-03 run above was **closed loop**: it finds the throughput ceiling,
+but its latencies are those of a saturated system and understate what a client
+arriving at its own pace would see (coordinated omission). The
+[targets method](targets.md#7-how-the-targets-are-measured-method) therefore
+calls for **open loop** (`--rate`) to judge the latency targets T2, T3 and T5,
+measuring each operation from when it was *due*. This sweep adds that view.
+
+Offered rates straddle this box's sustainable band (so the curve shows clean
+sub-capacity latency and the point where it diverges). Per-kind p99 is the mean
+of 2 runs at 1000 wallets / 1000 merchants, Zipf 1.0, 40 workers:
+
+| Offered ops/s | payment p50 | payment p99 | payment p99.9 | read p99 | hold p99 | `chain_heads … FOR UPDATE` mean | Busy |
+|---:|---:|---:|---:|---:|---:|---:|---:|
+| 10 | 55 ms | 110 ms | 116 ms | 25 ms | 246 ms | 0.5–0.7 ms | 0 |
+| 15 | 58 ms | 154 ms | 196 ms | 20 ms | 358 ms | 0.8–6.5 ms | 0 |
+| 20 | 60 ms | 241 ms | 345 ms | 30 ms | 501 ms | 3.8–12.7 ms | 0 |
+| 25 | 194 ms | 4136 ms | 4554 ms | 3068 ms | 5084 ms | 163–295 ms | 0 |
+| ~71 (offered 75) | 20221 ms | 35608 ms | 36154 ms | 34935 ms | 34530 ms | 453–509 ms | 62–71 |
+
+**The curve has a sharp knee between 20 and 25 ops/s.** At or below 20 ops/s
+latency is flat and bounded (payment p99 sub-250 ms, reads sub-50 ms, zero
+Busy); at 25 ops/s every kind diverges into seconds at once. The cause is
+visible in the same `pg_stat_statements` column: the single-row
+`chain_heads … FOR UPDATE` wait jumps from ~10 ms to 160–295 ms exactly at the
+knee and reaches ~500 ms at saturation, while every INSERT stays sub-7 ms
+throughout. This is the Dec-03 bottleneck conclusion — serialization on the
+global chain-head row — now shown **as a function of offered load**, which is
+the stronger form of the evidence.
+
+> ⚠️ These rates are **one-tenth of T1** and must not be read as capacity. The
+> dev box's knee (~20 ops/s ≈ 12 payments/s) is a property of this shared,
+> `shared_buffers=128MB`, Docker-on-Windows box, **not** the ledger. It is the
+> concrete reason the official baseline-v2 needs pinned reference hardware.
+
+### Where we provisionally stand against T1–T5
+
+| Target | Provisional reading on the dev box | Verdict (dev box only) |
+|---|---|---|
+| **T1** — sustain ≥ 200 ops/s | Knee at ~20 ops/s; backlog "ceiling" ~71 ops/s only with 35 s latency | Far below; **not approachable here** |
+| **T2** — payment p99 ≤ 100 ms at T1 | ≤ 100 ms only at ~10 ops/s offered (110 ms, at the line); 154 ms by 15 ops/s | **Not met** near target load |
+| **T3** — payment p99.9 ≤ 500 ms at T1 | ≤ 500 ms up to 20 ops/s (345 ms); 4.5 s at 25 ops/s | **Not met** near target load |
+| **T5** — read p99 ≤ 50 ms | Read path stays ≤ 50 ms up to 20 ops/s (25–30 ms); inherits write backlog only once the write path saturates | **Read path meets T5** below the knee |
+
+So the **read path already satisfies T5** when the write path is not saturated;
+the write-path targets (T1, T2, T3, and T4 by extension) are gated by the
+chain-head serialization and cannot be given a real pass/fail on non-reference
+hardware — but the dev box sits an order of magnitude below them, consistent
+with the ceiling 3.02/3.03 are chartered to lift.
+
+### Notes on running this on a slow box
+
+- **Setup funding timeout.** Funding 1000 wallets serializes every opening
+  deposit through the single bank row; the benchmark's "patient" setup
+  lock-timeout was 25 s, too short to complete that chain on a cold dev box, so
+  runs failed in setup before reaching their window. Raised to 120 s in
+  `crates/bench/src/{main,realistic}.rs`; this touches **setup only**, never the
+  measured workload.
+- **Residual setup flakiness.** Account-opening in setup still uses the default
+  (short) lock-timeout and occasionally refuses Busy under the same bank-row
+  contention (one 50 ops/s run was lost this way). Not pursued here; it does not
+  affect any completed run's numbers. A follow-up could make account-opening in
+  setup patient too.
+
 ## Still pending (official, reference hardware)
 
-- **Official baseline-v2** throughput/latency vs. the [§5 targets](targets.md#5-targets), on pinned reference hardware.
+- **Official baseline-v2** throughput/latency vs. the [§5 targets](targets.md#5-targets), on pinned reference hardware. Both the closed-loop capacity run and the open-loop latency sweep (above) exist provisionally; the official run re-takes them on reference hardware and pins its spec into [targets §6](targets.md#6-reference-hardware).
 - **The one-hour soak** (no latency drift, flat connections and memory).
 - Dashboards for the benchmark runs.
