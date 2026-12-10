@@ -377,9 +377,13 @@ async fn setup(pool: &PgPool, wallets: u64) -> Result<()> {
                     .await?;
             }
             // Every deposit comes from the bank, a hot account: setup is
-            // not measured, so it waits as long as it takes.
+            // not measured, so it waits as long as it takes. The deposits
+            // serialise on the bank row, so a large wallet set is a long
+            // sequential chain; the timeout must cover all of it on slow
+            // hardware, or the last deposits are refused Busy and the run
+            // never reaches its measured window.
             let patient = PostOptions {
-                lock_timeout: Duration::from_secs(25),
+                lock_timeout: Duration::from_secs(120),
                 ..PostOptions::default()
             };
             let mut conn = pool.acquire().await?;
