@@ -56,7 +56,12 @@ fn request(id: EntryId, key: &str, draft: EntryDraft) -> Result<PostRequest> {
 }
 
 /// Opens the bank, the merchants and the wallets, and funds each wallet.
-async fn setup(pool: &PgPool, chart: &Arc<Chart>, wallets: u64, merchants: u64) -> Result<()> {
+pub(crate) async fn setup(
+    pool: &PgPool,
+    chart: &Arc<Chart>,
+    wallets: u64,
+    merchants: u64,
+) -> Result<()> {
     let mut store = PgStore::new(pool.clone(), client()?);
     store.open_account(bank()?, chart, "1010").await?;
     let mut tasks = Vec::new();
@@ -107,7 +112,7 @@ async fn setup(pool: &PgPool, chart: &Arc<Chart>, wallets: u64, merchants: u64) 
 }
 
 /// The result of one operation against the ledger.
-enum Outcome {
+pub(crate) enum Outcome {
     /// Completed (a posting committed, a read returned).
     Done,
     /// Refused with `Busy`: it waited out the lock timeout. The engine's
@@ -117,7 +122,7 @@ enum Outcome {
 
 /// Runs one operation of `kind` and, for a payment, remembers its entry so a
 /// later reversal can undo it.
-async fn execute(
+pub(crate) async fn execute(
     pool: &PgPool,
     chart: &Chart,
     options: &PostOptions,

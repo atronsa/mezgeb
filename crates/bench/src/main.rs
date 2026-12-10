@@ -42,6 +42,13 @@
 //! and a statement of `ITEMS` lines in all, with planted breaks, imported
 //! and reconciled; see `recon.rs`.
 //!
+//! **`--soak`** instead runs the step 3.01 soak test: a long, fixed-rate
+//! open-loop run of the realistic workload that records a per-interval time
+//! series (throughput, latency percentiles, connections) and judges latency
+//! drift and connection growth. Needs `--rate`; set `--seconds` long (e.g.
+//! 3600), `--bucket-secs` to the interval (e.g. 60), and `--metrics-out` to
+//! write JSON for `tools/soak-dashboard/`. See `soak.rs`.
+//!
 //! The URL is a superuser's, used to create and drop the databases. The
 //! roles from `db/init` must exist, with passwords equal to their names.
 
@@ -63,6 +70,7 @@ use uuid::Uuid;
 
 mod realistic;
 mod recon;
+mod soak;
 mod workload;
 
 pub(crate) type Error = Box<dyn std::error::Error + Send + Sync>;
@@ -174,6 +182,14 @@ pub(crate) struct Config {
     pub(crate) zipf: f64,
     /// Realistic workload: the operation mix.
     pub(crate) mix: String,
+    /// Run the soak test (step 3.01 testing requirement): a long, fixed-rate
+    /// open-loop run of the realistic workload that records a per-interval
+    /// time series, to show whether latency drifts or connections grow.
+    pub(crate) soak: bool,
+    /// Soak: the time-series interval, in seconds (one point per bucket).
+    pub(crate) bucket_secs: u64,
+    /// Soak: write the time series as JSON to this path, for the dashboard.
+    pub(crate) metrics_out: Option<String>,
 }
 
 /// The benchmark's signing key: postings sign their receipts as the
@@ -201,11 +217,18 @@ fn parse(args: &[String]) -> Result<Config> {
         merchants: 1_000,
         zipf: 1.0,
         mix: "payment=60,hold=15,read=15,reversal=10".to_owned(),
+        soak: false,
+        bucket_secs: 60,
+        metrics_out: None,
     };
     let mut args = args.iter().skip(1);
     while let Some(flag) = args.next() {
         if flag == "--statements" {
             config.statements = true;
+            continue;
+        }
+        if flag == "--soak" {
+            config.soak = true;
             continue;
         }
         let value = args.next().ok_or(format!("{flag} needs a value"))?;
@@ -227,6 +250,8 @@ fn parse(args: &[String]) -> Result<Config> {
             "--merchants" => config.merchants = value.parse()?,
             "--zipf" => config.zipf = value.parse()?,
             "--mix" => config.mix = value.clone(),
+            "--bucket-secs" => config.bucket_secs = value.parse()?,
+            "--metrics-out" => config.metrics_out = Some(value.clone()),
             "--scenarios" => {
                 config.scenarios = value
                     .split(',')
@@ -250,6 +275,17 @@ fn parse(args: &[String]) -> Result<Config> {
     }
     if config.workload && config.merchants == 0 {
         return Err("--merchants must be at least 1".into());
+    }
+    if config.soak {
+        if config.rate.is_none() {
+            return Err("a soak needs --rate (it runs open loop at a fixed rate)".into());
+        }
+        if config.merchants == 0 {
+            return Err("--merchants must be at least 1".into());
+        }
+        if config.bucket_secs == 0 {
+            return Err("--bucket-secs must be at least 1".into());
+        }
     }
     Ok(config)
 }
@@ -694,6 +730,9 @@ fn spread(runs: &[RunResult]) -> f64 {
 async fn run(config: Config) -> Result<bool> {
     if let Some(items) = config.recon {
         return recon::run(&config.database_url, items).await;
+    }
+    if config.soak {
+        return soak::run(config).await;
     }
     if config.workload {
         return realistic::run(config).await;

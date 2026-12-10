@@ -1,6 +1,11 @@
 # Baseline-v2 (PROVISIONAL) and Bottleneck Evidence (step 3.01)
 
-[Performance targets](targets.md) · [Roadmap 3.01](../roadmap/phase-3-scale-and-integration/01-performance-methodology.md)
+[Performance targets](targets.md) · [Roadmap 3.01](../roadmap/phase-3-scale-and-integration/01-performance-methodology.md) · [Acceptance status](3.01-acceptance-status.md)
+
+> For the phase-level view — which 3.01 requirements are *engineering-ready*
+> versus *acceptance-complete*, and what is left to run — see
+> [3.01 acceptance status](3.01-acceptance-status.md). This page is only the
+> bottleneck evidence and provisional numbers that feed it.
 
 > ## ⚠️ PROVISIONAL — not an official capacity measurement
 > These numbers were taken on a **developer machine** (Docker Desktop), **not**
@@ -171,6 +176,9 @@ with the ceiling 3.02/3.03 are chartered to lift.
 
 ## Still pending (official, reference hardware)
 
+What *tooling* exists and what still needs *running* is tracked, requirement by
+requirement, in [3.01 acceptance status](3.01-acceptance-status.md). In short:
+
 - **Official baseline-v2** throughput/latency vs. the [§5 targets](targets.md#5-targets), on pinned reference hardware. Both the closed-loop capacity run and the open-loop latency sweep (above) exist provisionally; the official run re-takes them on reference hardware and pins its spec into [targets §6](targets.md#6-reference-hardware).
-- **The one-hour soak** (no latency drift, flat connections and memory).
-- Dashboards for the benchmark runs.
+- **The one-hour soak** (no latency drift, flat connections and memory). The *harness* now exists — `mezgeb-bench --soak` plus the [soak dashboard](../../tools/soak-dashboard/README.md) and `scripts/soak-sample.sh` — and is self-validated; the acceptance soak at T1 awaits a host that can sustain T1.
+- **Dashboards** — **done**: `tools/soak-dashboard/` renders any soak run offline.
