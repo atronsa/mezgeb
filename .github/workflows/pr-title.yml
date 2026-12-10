@@ -4,23 +4,25 @@
 # Pull requests are merged with "Squash and merge", and the title becomes the
 # commit message on main, so the title is what the history will say.
 #
-# The check is a small inline step rather than an external action on purpose:
-# this ran on amannn/action-semantic-pull-request@v6 until 2026-12-03, when
-# every run began failing at startup ("workflow file issue") with no change to
-# this file or the pinned action — a GitHub-side regression in the node24
-# JavaScript-action runtime. Because `conventional-title` is a required check,
-# a workflow that cannot even start blocks every pull request. A plain shell
-# step on the runner has no action runtime to fail, so the gate stays reliable.
+# This runs on the `pull_request` event and checks the title with a plain shell
+# step — no external action. The history here is worth recording: the check
+# used amannn/action-semantic-pull-request on `pull_request_target`, and from
+# 2026-12-03 every run failed at startup ("workflow file issue"). Replacing the
+# action with an inline step did not help, which proved the cause was the
+# `pull_request_target` dispatch itself in this repository, not the action or
+# its node runtime. `pull_request` dispatches normally here (ci.yml uses it),
+# and a title check needs nothing `pull_request_target` offers: it only reads
+# the title from the event payload and checks out no code, so it needs neither a
+# write token nor base-branch context. Fork pull requests are still covered —
+# `pull_request` runs the check with a read-only token, which is all it needs.
 #
 # The title is read from an environment variable, never interpolated into the
-# script, so a crafted title cannot inject shell. `pull_request_target` (needed
-# for pull requests from forks) is safe here: the step only reads the title and
-# never checks out or runs the pull request's code.
+# script, so a crafted title cannot inject shell.
 
 name: pr-title
 
 on:
-  pull_request_target:
+  pull_request:
     types: [opened, edited, synchronize, reopened]
 
 permissions:
