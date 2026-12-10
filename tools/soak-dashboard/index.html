@@ -1,0 +1,426 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Mezgeb soak dashboard</title>
+<!--
+  Offline, self-contained soak dashboard (step 3.01).
+
+  It reads the JSON that `mezgeb-bench --soak --metrics-out <file>` writes, and,
+  optionally, the memory CSV that `scripts/soak-sample.sh` writes, and plots the
+  run's time series: throughput, latency percentiles, PostgreSQL connections and
+  server memory. No network, no build step, no dependencies — open the file and
+  load a run. See tools/soak-dashboard/README.md.
+
+  Colour: one cherry accent over neutral inks (the project's monochrome + cherry
+  direction). Latency p50/p99/p99.9 is a sequential cherry ramp (light→dark), the
+  correct encoding for the same quantity at deeper tails. Identity is never by
+  colour alone — every series carries a direct label, a legend entry and a line
+  style — so it reads under colour-vision deficiency and in print.
+-->
+<style>
+  :root {
+    --surface: #ffffff;
+    --surface-2: #f6f7f8;
+    --ink: #1b1e23;
+    --ink-2: #5b616b;
+    --grid: #e7e9ec;
+    --accent: #c21f3a;        /* cherry */
+    --accent-2: #e06a7d;      /* lighter cherry (ramp) */
+    --accent-3: #7d1626;      /* darker cherry (ramp) */
+    --good: #1f7a4d;
+    --bad: #c21f3a;
+    --radius: 10px;
+    --mono: ui-monospace, "Cascadia Code", "Consolas", monospace;
+    --sans: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  }
+  :root[data-theme="dark"] {
+    --surface: #15171a;
+    --surface-2: #1d2024;
+    --ink: #e6e8eb;
+    --ink-2: #9aa1ab;
+    --grid: #2b2f35;
+    --accent: #e23e58;
+    --accent-2: #f08a99;
+    --accent-3: #b02234;
+    --good: #46b377;
+    --bad: #e23e58;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; font-family: var(--sans); color: var(--ink);
+    background: var(--surface); line-height: 1.45;
+  }
+  header {
+    display: flex; align-items: center; gap: 16px; flex-wrap: wrap;
+    padding: 18px 24px; border-bottom: 1px solid var(--grid);
+  }
+  header h1 { font-size: 17px; margin: 0; font-weight: 650; letter-spacing: .2px; }
+  header .spacer { flex: 1; }
+  .controls { display: flex; gap: 12px; align-items: center; flex-wrap: wrap; }
+  label.file {
+    font-size: 13px; color: var(--ink-2); display: inline-flex; gap: 8px; align-items: center;
+    padding: 7px 12px; border: 1px solid var(--grid); border-radius: var(--radius);
+    cursor: pointer; background: var(--surface-2);
+  }
+  label.file input { display: none; }
+  button.toggle {
+    font: inherit; font-size: 13px; color: var(--ink); background: var(--surface-2);
+    border: 1px solid var(--grid); border-radius: var(--radius); padding: 7px 12px; cursor: pointer;
+  }
+  main { padding: 20px 24px 60px; max-width: 1100px; margin: 0 auto; }
+  .empty { color: var(--ink-2); font-size: 15px; padding: 40px 0; }
+  .empty code { font-family: var(--mono); background: var(--surface-2); padding: 2px 6px; border-radius: 6px; }
+  .summary {
+    display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+    gap: 14px; margin-bottom: 26px;
+  }
+  .tile {
+    border: 1px solid var(--grid); border-radius: var(--radius);
+    padding: 14px 16px; background: var(--surface-2);
+  }
+  .tile .k { font-size: 12px; color: var(--ink-2); text-transform: uppercase; letter-spacing: .5px; }
+  .tile .v { font-size: 22px; font-weight: 650; margin-top: 4px; font-variant-numeric: tabular-nums; }
+  .tile .v.pass { color: var(--good); }
+  .tile .v.fail { color: var(--bad); }
+  .tile .sub { font-size: 12px; color: var(--ink-2); margin-top: 2px; }
+  .chart { margin: 26px 0; }
+  .chart h2 { font-size: 14px; font-weight: 620; margin: 0 0 2px; }
+  .chart .cap { font-size: 12px; color: var(--ink-2); margin: 0 0 8px; }
+  .legend { display: flex; gap: 16px; flex-wrap: wrap; font-size: 12px; color: var(--ink-2); margin: 6px 0 0; }
+  .legend .item { display: inline-flex; gap: 6px; align-items: center; }
+  .legend .swatch { width: 22px; height: 0; border-top-width: 2px; border-top-style: solid; }
+  svg { width: 100%; height: auto; display: block; }
+  svg text { fill: var(--ink-2); font-family: var(--sans); }
+  .tip {
+    position: fixed; pointer-events: none; z-index: 10; background: var(--surface);
+    border: 1px solid var(--grid); border-radius: 8px; padding: 8px 10px; font-size: 12px;
+    box-shadow: 0 6px 24px rgba(0,0,0,.14); opacity: 0; transition: opacity .08s; min-width: 150px;
+  }
+  .tip .t { color: var(--ink-2); margin-bottom: 4px; }
+  .tip .row { display: flex; justify-content: space-between; gap: 14px; font-variant-numeric: tabular-nums; }
+  .tip .row .name { display: inline-flex; gap: 6px; align-items: center; }
+  .tip .dot { width: 9px; height: 9px; border-radius: 2px; display: inline-block; }
+  details { margin-top: 30px; }
+  summary { cursor: pointer; font-size: 13px; color: var(--ink-2); }
+  table { border-collapse: collapse; width: 100%; margin-top: 12px; font-size: 12px; font-variant-numeric: tabular-nums; }
+  th, td { text-align: right; padding: 6px 10px; border-bottom: 1px solid var(--grid); white-space: nowrap; }
+  th:first-child, td:first-child { text-align: left; }
+  .notes { font-size: 12px; color: var(--ink-2); margin-top: 18px; }
+  .notes li { margin: 3px 0; }
+</style>
+</head>
+<body data-theme="light" data-palette="#c21f3a,#1b1e23,#8a9099">
+<header>
+  <h1>Mezgeb soak dashboard</h1>
+  <div class="spacer"></div>
+  <div class="controls">
+    <label class="file">Load run JSON<input id="json" type="file" accept=".json,application/json"></label>
+    <label class="file">Memory CSV (optional)<input id="csv" type="file" accept=".csv,text/csv"></label>
+    <button class="toggle" id="theme">Theme: auto</button>
+  </div>
+</header>
+<main id="main">
+  <p class="empty">
+    Load the JSON a soak run wrote with
+    <code>mezgeb-bench --soak --metrics-out run.json</code>.
+    Optionally also load the memory CSV from <code>scripts/soak-sample.sh</code>.
+    Everything runs locally in this page; nothing is uploaded.
+  </p>
+</main>
+<div class="tip" id="tip"></div>
+
+<script>
+"use strict";
+
+// ---- theme (auto / light / dark), persisted --------------------------------
+const THEMES = ["auto", "light", "dark"];
+let themeIdx = THEMES.indexOf(localStorage.getItem("soak-theme") || "auto");
+if (themeIdx < 0) themeIdx = 0;
+const mq = window.matchMedia("(prefers-color-scheme: dark)");
+function applyTheme() {
+  const t = THEMES[themeIdx];
+  const resolved = t === "auto" ? (mq.matches ? "dark" : "light") : t;
+  document.documentElement.setAttribute("data-theme", resolved);
+  document.getElementById("theme").textContent = "Theme: " + t;
+  if (state.report) render();
+}
+document.getElementById("theme").addEventListener("click", () => {
+  themeIdx = (themeIdx + 1) % THEMES.length;
+  localStorage.setItem("soak-theme", THEMES[themeIdx]);
+  applyTheme();
+});
+mq.addEventListener("change", applyTheme);
+
+// ---- state & file loading ---------------------------------------------------
+const state = { report: null, memory: null };
+
+document.getElementById("json").addEventListener("change", async (e) => {
+  const file = e.target.files[0];
+  if (!file) return;
+  try {
+    state.report = JSON.parse(await file.text());
+    render();
+  } catch (err) {
+    alert("Could not parse that JSON: " + err.message);
+  }
+});
+document.getElementById("csv").addEventListener("change", async (e) => {
+  const file = e.target.files[0];
+  if (!file) return;
+  state.memory = parseMemoryCsv(await file.text());
+  if (state.report) render();
+});
+
+// memory CSV: header `unix_ts,mem_mib,cpu_pct`; aligned to the run's start.
+function parseMemoryCsv(text) {
+  const lines = text.trim().split(/\r?\n/).filter((l) => l.length);
+  if (!lines.length) return null;
+  const start = lines[0].toLowerCase().includes("unix") ? 1 : 0;
+  const rows = [];
+  for (let i = start; i < lines.length; i++) {
+    const c = lines[i].split(",");
+    const ts = Number(c[0]), mib = Number(c[1]), cpu = Number(c[2]);
+    if (Number.isFinite(ts) && Number.isFinite(mib)) rows.push({ ts, mib, cpu });
+  }
+  return rows.length ? rows : null;
+}
+
+// ---- helpers ----------------------------------------------------------------
+const css = (name) => getComputedStyle(document.documentElement).getPropertyValue(name).trim();
+const fmtMs = (v) => (v == null ? "–" : (v >= 1000 ? (v / 1000).toFixed(2) + " s" : v.toFixed(1) + " ms"));
+const fmtInt = (v) => (v == null ? "–" : Math.round(v).toLocaleString());
+
+// ---- render -----------------------------------------------------------------
+function render() {
+  const r = state.report;
+  const buckets = r.buckets || [];
+  const main = document.getElementById("main");
+  main.innerHTML = "";
+
+  main.appendChild(summaryEl(r));
+
+  const t = (b) => b.t_secs;
+  const lat = (key, pct) => (b) => { const l = b.latency_ms && b.latency_ms[key]; return l ? l[pct] : null; };
+
+  main.appendChild(chartEl({
+    title: "Throughput", caption: "Completed operations per second, per bucket.",
+    buckets, x: t, yFmt: fmtInt, unit: "/s",
+    series: [{ name: "ops/s", color: css("--accent"), dash: "", y: (b) => b.ops_per_sec }],
+  }));
+
+  main.appendChild(chartEl({
+    title: "Latency (all operations)", caption: "Percentiles measured from when each op was due. A soak should stay flat.",
+    buckets, x: t, yFmt: fmtMs, unit: "",
+    series: [
+      { name: "p50", color: css("--accent-2"), dash: "", y: lat("all", "p50_ms") },
+      { name: "p99", color: css("--accent"), dash: "", y: lat("all", "p99_ms") },
+      { name: "p99.9", color: css("--accent-3"), dash: "4 3", y: lat("all", "p99_9_ms") },
+    ],
+    refs: driftRefs(r),
+  }));
+
+  main.appendChild(chartEl({
+    title: "PostgreSQL connections", caption: "Sampled from pg_stat_activity each bucket. Flat = no leak.",
+    buckets, x: t, yFmt: fmtInt, unit: "",
+    series: [
+      { name: "total", color: css("--ink-2"), dash: "", y: (b) => b.connections_total },
+      { name: "active", color: css("--accent"), dash: "4 3", y: (b) => b.connections_active },
+    ],
+    refs: [{ label: "pool max", value: r.pool_max_connections, color: css("--grid") }],
+  }));
+
+  if (state.memory) {
+    const start = r.started_unix || 0;
+    const mem = state.memory.map((m) => ({ t_secs: m.ts - start, mib: m.mib }));
+    main.appendChild(chartEl({
+      title: "Server memory", caption: "From scripts/soak-sample.sh (docker stats). Should not climb.",
+      buckets: mem, x: (b) => b.t_secs, yFmt: (v) => (v == null ? "–" : v.toFixed(0) + " MiB"), unit: "",
+      series: [{ name: "RSS", color: css("--accent"), dash: "", y: (b) => b.mib }],
+    }));
+  }
+
+  main.appendChild(tableEl(r));
+  main.appendChild(notesEl(r));
+}
+
+function driftRefs(r) {
+  const v = r.verdict || {};
+  const refs = [];
+  if (v.first_third_p99_ms) {
+    refs.push({ label: "first-third p99", value: v.first_third_p99_ms, color: css("--grid") });
+    refs.push({ label: "drift limit", value: v.first_third_p99_ms * 1.2, color: css("--grid") });
+  }
+  return refs;
+}
+
+function summaryEl(r) {
+  const v = r.verdict || {};
+  const wrap = document.createElement("div");
+  wrap.className = "summary";
+  const pass = v.pass;
+  const tiles = [
+    { k: "Verdict", v: pass ? "PASS" : "FAIL", cls: pass ? "pass" : "fail",
+      sub: pass ? "no drift, no growth, no errors" : "see drift / growth / errors" },
+    { k: "Latency drift", v: (v.latency_drift_pct != null ? v.latency_drift_pct.toFixed(1) + "%" : "–"),
+      cls: v.latency_drift_ok ? "pass" : "fail",
+      sub: fmtMs(v.first_third_p99_ms) + " → " + fmtMs(v.last_third_p99_ms) + " p99" },
+    { k: "Connections", v: (v.connection_growth != null ? "+" + v.connection_growth : "–"),
+      cls: v.connection_growth_ok ? "pass" : "fail",
+      sub: fmtInt(v.connection_first) + " → " + fmtInt(v.connection_last) },
+    { k: "Errors", v: fmtInt(v.errors), cls: (v.errors === 0 ? "pass" : "fail"), sub: "non-Busy failures" },
+    { k: "Rate", v: fmtInt(r.rate) + "/s", sub: r.workers + " workers, open loop" },
+    { k: "Duration", v: Math.round(r.measured_secs / 60 * 10) / 10 + " min", sub: r.bucket_secs + "s buckets · PG " + r.server_version },
+  ];
+  for (const tr of tiles) {
+    const el = document.createElement("div");
+    el.className = "tile";
+    el.innerHTML = `<div class="k">${tr.k}</div><div class="v ${tr.cls || ""}">${tr.v}</div><div class="sub">${tr.sub || ""}</div>`;
+    wrap.appendChild(el);
+  }
+  return wrap;
+}
+
+// ---- generic SVG line chart with crosshair tooltip --------------------------
+function chartEl(spec) {
+  const { title, caption, buckets, x, yFmt, unit, series } = spec;
+  const refs = spec.refs || [];
+  const box = document.createElement("div");
+  box.className = "chart";
+  const h = document.createElement("h2"); h.textContent = title; box.appendChild(h);
+  const c = document.createElement("p"); c.className = "cap"; c.textContent = caption; box.appendChild(c);
+
+  const W = 1040, H = 300, m = { t: 14, r: 64, b: 28, l: 54 };
+  const xs = buckets.map(x);
+  const allY = [];
+  for (const s of series) for (const b of buckets) { const y = s.y(b); if (Number.isFinite(y)) allY.push(y); }
+  for (const rf of refs) if (Number.isFinite(rf.value)) allY.push(rf.value);
+  if (!allY.length) { const p = document.createElement("p"); p.className = "cap"; p.textContent = "no data"; box.appendChild(p); return box; }
+  const xMin = Math.min(...xs), xMax = Math.max(...xs) || 1;
+  const yMax = Math.max(...allY) * 1.12 || 1, yMin = 0;
+  const px = (v) => m.l + (xMax === xMin ? 0 : (v - xMin) / (xMax - xMin)) * (W - m.l - m.r);
+  const py = (v) => H - m.b - (v - yMin) / (yMax - yMin) * (H - m.t - m.b);
+
+  const svgNS = "http://www.w3.org/2000/svg";
+  const svg = document.createElementNS(svgNS, "svg");
+  svg.setAttribute("viewBox", `0 0 ${W} ${H}`);
+  svg.setAttribute("role", "img");
+  svg.setAttribute("aria-label", title + " over time");
+  const mk = (n, a) => { const e = document.createElementNS(svgNS, n); for (const k in a) e.setAttribute(k, a[k]); return e; };
+
+  // y grid + labels (recessive)
+  const ticks = 4;
+  for (let i = 0; i <= ticks; i++) {
+    const val = yMin + (yMax - yMin) * i / ticks;
+    const y = py(val);
+    svg.appendChild(mk("line", { x1: m.l, y1: y, x2: W - m.r, y2: y, stroke: css("--grid"), "stroke-width": 1 }));
+    const tx = mk("text", { x: m.l - 8, y: y + 4, "text-anchor": "end", "font-size": 11 });
+    tx.textContent = yFmt(val).replace(" ms", "").replace(" s", "s");
+    svg.appendChild(tx);
+  }
+  // x labels (seconds → m:ss for long runs)
+  const xticks = Math.min(6, buckets.length);
+  for (let i = 0; i < xticks; i++) {
+    const v = xMin + (xMax - xMin) * i / Math.max(1, xticks - 1);
+    const lx = px(v);
+    const tx = mk("text", { x: lx, y: H - 8, "text-anchor": "middle", "font-size": 11 });
+    tx.textContent = v >= 120 ? Math.round(v / 60) + "m" : Math.round(v) + "s";
+    svg.appendChild(tx);
+  }
+  // reference lines (dashed, recessive) + right-edge labels
+  for (const rf of refs) {
+    if (!Number.isFinite(rf.value)) continue;
+    const y = py(rf.value);
+    svg.appendChild(mk("line", { x1: m.l, y1: y, x2: W - m.r, y2: y, stroke: css("--ink-2"), "stroke-width": 1, "stroke-dasharray": "2 4", opacity: .6 }));
+    const tx = mk("text", { x: W - m.r + 6, y: y + 4, "text-anchor": "start", "font-size": 10, opacity: .8 });
+    tx.textContent = rf.label; svg.appendChild(tx);
+  }
+  // series polylines + end labels
+  for (const s of series) {
+    const pts = [];
+    for (const b of buckets) { const y = s.y(b); if (Number.isFinite(y)) pts.push([px(x(b)), py(y)]); }
+    if (!pts.length) continue;
+    svg.appendChild(mk("polyline", {
+      points: pts.map((p) => p.join(",")).join(" "), fill: "none",
+      stroke: s.color, "stroke-width": 2, "stroke-dasharray": s.dash,
+      "stroke-linejoin": "round", "stroke-linecap": "round",
+    }));
+    const last = pts[pts.length - 1];
+    const lab = mk("text", { x: last[0] + 6, y: last[1] + 4, "font-size": 11, "font-weight": 600 });
+    lab.setAttribute("fill", s.color); lab.textContent = s.name; svg.appendChild(lab);
+  }
+  // crosshair + hover targets
+  const cross = mk("line", { x1: 0, y1: m.t, x2: 0, y2: H - m.b, stroke: css("--ink-2"), "stroke-width": 1, opacity: 0 });
+  svg.appendChild(cross);
+  const dots = series.map((s) => { const d = mk("circle", { r: 4, fill: s.color, stroke: css("--surface"), "stroke-width": 2, opacity: 0 }); svg.appendChild(d); return d; });
+  const tip = document.getElementById("tip");
+  const overlay = mk("rect", { x: m.l, y: m.t, width: W - m.l - m.r, height: H - m.t - m.b, fill: "transparent" });
+  svg.appendChild(overlay);
+  svg.addEventListener("pointermove", (ev) => {
+    const r2 = svg.getBoundingClientRect();
+    const sx = (ev.clientX - r2.left) / r2.width * W;
+    let bi = 0, best = Infinity;
+    buckets.forEach((b, i) => { const d = Math.abs(px(x(b)) - sx); if (d < best) { best = d; bi = i; } });
+    const b = buckets[bi];
+    const cx = px(x(b));
+    cross.setAttribute("x1", cx); cross.setAttribute("x2", cx); cross.setAttribute("opacity", .5);
+    let rows = "";
+    series.forEach((s, i) => {
+      const y = s.y(b);
+      if (Number.isFinite(y)) { dots[i].setAttribute("cx", cx); dots[i].setAttribute("cy", py(y)); dots[i].setAttribute("opacity", 1); }
+      else dots[i].setAttribute("opacity", 0);
+      rows += `<div class="row"><span class="name"><span class="dot" style="background:${s.color}"></span>${s.name}</span><span>${Number.isFinite(y) ? yFmt(y) + unit : "–"}</span></div>`;
+    });
+    const label = x(b) >= 120 ? (x(b) / 60).toFixed(1) + " min" : x(b) + " s";
+    tip.innerHTML = `<div class="t">t = ${label}</div>${rows}`;
+    tip.style.opacity = 1;
+    tip.style.left = Math.min(ev.clientX + 14, window.innerWidth - 180) + "px";
+    tip.style.top = (ev.clientY + 14) + "px";
+  });
+  svg.addEventListener("pointerleave", () => {
+    cross.setAttribute("opacity", 0); dots.forEach((d) => d.setAttribute("opacity", 0)); tip.style.opacity = 0;
+  });
+  box.appendChild(svg);
+
+  // legend (always present for ≥2 series)
+  if (series.length >= 2) {
+    const lg = document.createElement("div"); lg.className = "legend";
+    for (const s of series) {
+      const it = document.createElement("span"); it.className = "item";
+      it.innerHTML = `<span class="swatch" style="border-top-color:${s.color};border-top-style:${s.dash ? "dashed" : "solid"}"></span>${s.name}`;
+      lg.appendChild(it);
+    }
+    box.appendChild(lg);
+  }
+  return box;
+}
+
+function tableEl(r) {
+  const d = document.createElement("details");
+  const s = document.createElement("summary"); s.textContent = "Data table (every bucket)"; d.appendChild(s);
+  const t = document.createElement("table");
+  t.innerHTML = "<thead><tr><th>t (s)</th><th>ops/s</th><th>p50</th><th>p99</th><th>p99.9</th><th>conns</th><th>active</th><th>busy</th><th>errors</th></tr></thead>";
+  const tb = document.createElement("tbody");
+  for (const b of r.buckets) {
+    const all = (b.latency_ms && b.latency_ms.all) || {};
+    const tr = document.createElement("tr");
+    tr.innerHTML = `<td>${b.t_secs}</td><td>${b.ops_per_sec.toFixed(0)}</td><td>${fmtMs(all.p50_ms)}</td><td>${fmtMs(all.p99_ms)}</td><td>${fmtMs(all.p99_9_ms)}</td><td>${fmtInt(b.connections_total)}</td><td>${fmtInt(b.connections_active)}</td><td>${b.busy}</td><td>${b.errors}</td>`;
+    tb.appendChild(tr);
+  }
+  t.appendChild(tb); d.appendChild(t);
+  return d;
+}
+
+function notesEl(r) {
+  const v = r.verdict || {};
+  if (!v.notes || !v.notes.length) return document.createComment("no notes");
+  const ul = document.createElement("ul"); ul.className = "notes";
+  for (const n of v.notes) { const li = document.createElement("li"); li.textContent = n; ul.appendChild(li); }
+  return ul;
+}
+
+applyTheme();
+</script>
+</body>
+</html>
