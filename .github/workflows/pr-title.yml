@@ -4,9 +4,18 @@
 # Pull requests are merged with "Squash and merge", and the title becomes the
 # commit message on main, so the title is what the history will say.
 #
-# The action only reads the title. It does not check out or run the pull
-# request's code, so `pull_request_target` (needed for pull requests from
-# forks) is safe here.
+# The check is a small inline step rather than an external action on purpose:
+# this ran on amannn/action-semantic-pull-request@v6 until 2026-12-03, when
+# every run began failing at startup ("workflow file issue") with no change to
+# this file or the pinned action — a GitHub-side regression in the node24
+# JavaScript-action runtime. Because `conventional-title` is a required check,
+# a workflow that cannot even start blocks every pull request. A plain shell
+# step on the runner has no action runtime to fail, so the gate stays reliable.
+#
+# The title is read from an environment variable, never interpolated into the
+# script, so a crafted title cannot inject shell. `pull_request_target` (needed
+# for pull requests from forks) is safe here: the step only reads the title and
+# never checks out or runs the pull request's code.
 
 name: pr-title
 
@@ -21,26 +30,17 @@ jobs:
   conventional-title:
     runs-on: ubuntu-latest
     steps:
-      - uses: amannn/action-semantic-pull-request@v6
+      - name: Title follows Conventional Commits
         env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        with:
-          types: |
-            feat
-            fix
-            docs
-            refactor
-            test
-            chore
-            style
-            perf
-            ci
-            build
-            revert
-          requireScope: false
-          # The description after "type: " starts with a lowercase letter,
-          # as in "feat: add holds", not "feat: Add holds".
-          subjectPattern: ^[a-z].+$
-          subjectPatternError: |
-            The description "{subject}" in the title "{title}" must start with
-            a lowercase letter, for example "feat: add holds".
+          TITLE: ${{ github.event.pull_request.title }}
+        run: |
+          echo "Title: $TITLE"
+          # type(optional scope)(optional !): then a space and a lowercase
+          # description, as in "feat: add holds", not "feat: Add holds".
+          pattern='^(feat|fix|docs|refactor|test|chore|style|perf|ci|build|revert)(\([^)]+\))?!?: [a-z].+$'
+          if [[ "$TITLE" =~ $pattern ]]; then
+            echo "OK: the title follows Conventional Commits."
+          else
+            echo "::error::The pull request title \"$TITLE\" must follow Conventional Commits, for example \"feat: add holds\" or \"fix(engine): retry on deadlock\". Use one of feat, fix, docs, refactor, test, chore, style, perf, ci, build, revert, and start the description after \"type: \" with a lowercase letter."
+            exit 1
+          fi
