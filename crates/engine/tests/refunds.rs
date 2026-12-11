@@ -451,8 +451,10 @@ async fn the_database_enforces_the_refund_rules_on_its_own() -> TestResult {
     ] {
         sqlx::query(
             "INSERT INTO journal_lines
-                 (entry_id, line_no, account_id, side, amount, currency, debits_after, credits_after)
-             VALUES ($1, $2, $3, $4, 9801, 'ETB', $5, $6)",
+                 (entry_id, line_no, account_id, side, amount, currency, debits_after,
+                  credits_after, entry_seq)
+             VALUES ($1, $2, $3, $4, 9801, 'ETB', $5, $6,
+                     (SELECT sequence FROM journal_entries WHERE id = $1))",
         )
         .bind(refund_id.as_uuid())
         .bind(line)

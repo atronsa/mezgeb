@@ -41,15 +41,16 @@ async fn load(conn: &mut PgConnection, start: i64, count: i64) -> Result<()> {
                   now() - interval '1 hour', (SELECT id FROM periods WHERE status = 'open')
              FROM batch;
          INSERT INTO journal_lines
-             (entry_id, line_no, account_id, side, amount, currency, debits_after, credits_after)
+             (entry_id, line_no, account_id, side, amount, currency, debits_after, credits_after,
+              entry_seq)
            SELECT b.entry_id, 0, '00000000-0000-7000-8000-000000000001', 'debit', b.amount, 'ETB',
-                  bank.debits_total + sum(b.amount) OVER (ORDER BY b.k), 0
+                  bank.debits_total + sum(b.amount) OVER (ORDER BY b.k), 0, b.k
              FROM batch b,
                   (SELECT debits_total FROM accounts
                     WHERE id = '00000000-0000-7000-8000-000000000001') bank
            UNION ALL
            SELECT b.entry_id, 1, w.id, 'credit', b.amount, 'ETB',
-                  0, w.credits_total + sum(b.amount) OVER (PARTITION BY b.wallet ORDER BY b.k)
+                  0, w.credits_total + sum(b.amount) OVER (PARTITION BY b.wallet ORDER BY b.k), b.k
              FROM batch b
              JOIN accounts w
                ON w.id = ('00000000-0000-7000-8000-' || lpad(to_hex(100 + b.wallet), 12, '0'))::uuid;
