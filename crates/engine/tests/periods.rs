@@ -246,8 +246,10 @@ async fn posting_into_a_closed_period_is_refused() -> TestResult {
             .await?;
     let line = sqlx::query(
         "INSERT INTO journal_lines
-             (entry_id, line_no, account_id, side, amount, currency, debits_after, credits_after)
-         VALUES ($1, 9, $2, 'debit', 1, 'ETB', 1, 0)",
+             (entry_id, line_no, account_id, side, amount, currency, debits_after,
+              credits_after, entry_seq)
+         VALUES ($1, 9, $2, 'debit', 1, 'ETB', 1, 0,
+                 (SELECT sequence FROM journal_entries WHERE id = $1))",
     )
     .bind(old_entry)
     .bind(account(BANK)?.as_uuid())
@@ -457,8 +459,10 @@ async fn a_close_that_stopped_is_finished_and_a_bad_period_stays_closing() -> Te
         format!(
             "SET session_replication_role = replica;
              INSERT INTO journal_lines
-                 (entry_id, line_no, account_id, side, amount, currency, debits_after, credits_after)
-             VALUES ('{victim}', 7, '{}', 'debit', 5, 'ETB', 0, 0)",
+                 (entry_id, line_no, account_id, side, amount, currency, debits_after,
+                  credits_after, entry_seq)
+             VALUES ('{victim}', 7, '{}', 'debit', 5, 'ETB', 0, 0,
+                     (SELECT sequence FROM journal_entries WHERE id = '{victim}'))",
             account(FEES)?.as_uuid()
         ),
     )

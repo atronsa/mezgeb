@@ -203,7 +203,8 @@ async fn copy_lines(conn: &mut PgConnection, entries: u64, wallets: u64) -> Resu
     let mut copier = conn
         .copy_in_raw(
             "COPY journal_lines
-                 (entry_id, line_no, account_id, side, amount, currency, debits_after, credits_after)
+                 (entry_id, line_no, account_id, side, amount, currency, debits_after,
+                  credits_after, entry_seq)
              FROM STDIN (FORMAT text)",
         )
         .await?;
@@ -213,14 +214,18 @@ async fn copy_lines(conn: &mut PgConnection, entries: u64, wallets: u64) -> Resu
         let payer = usize::try_from(i % wallets)?;
         bank_debits += AMOUNT;
         wallet_credits[payer] += AMOUNT;
+        // entry_seq matches the identity `sequence` the entry COPY assigned: on
+        // a fresh table COPY numbers the rows from 1 in order, so entry `i` is
+        // sequence `i + 1`. Both lines of the entry carry it (step 3.02).
+        let seq = i + 1;
         // line 0: bank debit; line 1: wallet credit.
         writeln!(
             buf,
-            "{entry}\t0\t{bank}\tdebit\t{AMOUNT}\tETB\t{bank_debits}\t0"
+            "{entry}\t0\t{bank}\tdebit\t{AMOUNT}\tETB\t{bank_debits}\t0\t{seq}"
         )?;
         writeln!(
             buf,
-            "{entry}\t1\t{}\tcredit\t{AMOUNT}\tETB\t0\t{}",
+            "{entry}\t1\t{}\tcredit\t{AMOUNT}\tETB\t0\t{}\t{seq}",
             wallet_ids[payer], wallet_credits[payer]
         )?;
         if (i + 1) % FLUSH_ROWS == 0 {
@@ -274,6 +279,19 @@ async fn validate(conn: &mut PgConnection, entries: u64, lines: u64) -> Result<b
     )
     .fetch_one(&mut *conn)
     .await?;
+    // entry_seq was written as i+1, which is correct only if the identity
+    // `sequence` really is 1..entries. A line whose entry_seq does not match its
+    // entry's sequence would break the denormalisation, so check the bounds.
+    let (seq_min, seq_max): (Option<i64>, Option<i64>) =
+        sqlx::query_as("SELECT min(sequence), max(sequence) FROM journal_entries")
+            .fetch_one(&mut *conn)
+            .await?;
+    let mismatched: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM journal_lines WHERE entry_seq < 1 OR entry_seq > $1",
+    )
+    .bind(i64::try_from(entries)?)
+    .fetch_one(&mut *conn)
+    .await?;
 
     let mut ok = true;
     if entry_count != i64::try_from(entries)? {
@@ -286,6 +304,14 @@ async fn validate(conn: &mut PgConnection, entries: u64, lines: u64) -> Result<b
     }
     if unbalanced != 0 {
         println!("    FAIL: {unbalanced} unbalanced entries");
+        ok = false;
+    }
+    if seq_min != Some(1) || seq_max != Some(i64::try_from(entries)?) {
+        println!("    FAIL: sequence range is {seq_min:?}..{seq_max:?}, expected 1..{entries}");
+        ok = false;
+    }
+    if mismatched != 0 {
+        println!("    FAIL: {mismatched} lines with out-of-range entry_seq");
         ok = false;
     }
     if ok {
