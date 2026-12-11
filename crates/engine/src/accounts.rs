@@ -4,7 +4,7 @@
 use mezgeb_core::{
     Account, AccountCode, AccountId, Chart, ClientId, IdempotencyKey, LedgerError, Timestamp,
 };
-use sqlx::{PgConnection, Row};
+use sqlx::PgConnection;
 use uuid::Uuid;
 
 use crate::rows::{ACCOUNT_COLUMNS, account_from_row, constraint_violation, db, storage};
@@ -180,27 +180,48 @@ pub async fn list_accounts(
 
 /// An account's debit and credit totals from every entry recorded at or
 /// before `time`.
+///
+/// INV-12 makes `recorded_time` strictly increase with the posting sequence, so
+/// "recorded at or before `time`" is the same set as "sequence at or before the
+/// newest entry by then". Each line stores the account's running totals right
+/// after it (INV-6), so the answer is the totals on the account's newest line at
+/// or before that sequence — one index-only lookup each, no scan or join
+/// (step 3.02, move #2).
 pub async fn totals_at(
     conn: &mut PgConnection,
     account: AccountId,
     time: Timestamp,
 ) -> Result<(i64, i64), LedgerError> {
-    let row = sqlx::query(
-        "SELECT coalesce(sum(l.amount) FILTER (WHERE l.side = 'debit'), 0)::bigint AS debits,
-                coalesce(sum(l.amount) FILTER (WHERE l.side = 'credit'), 0)::bigint AS credits
-           FROM journal_lines l JOIN journal_entries e ON e.id = l.entry_id
-          WHERE l.account_id = $1
-            AND e.recorded_time <= timestamptz 'epoch' + $2::bigint * interval '1 microsecond'",
+    // The newest entry recorded at or before `time`, as a sequence bound.
+    let boundary: Option<i64> = sqlx::query_scalar(
+        "SELECT sequence FROM journal_entries
+          WHERE recorded_time <= timestamptz 'epoch' + $1::bigint * interval '1 microsecond'
+          ORDER BY recorded_time DESC, sequence DESC
+          LIMIT 1",
     )
-    .bind(account.as_uuid())
     .bind(time.as_micros())
-    .fetch_one(&mut *conn)
+    .fetch_optional(&mut *conn)
     .await
     .map_err(db)?;
-    Ok((
-        row.try_get("debits").map_err(db)?,
-        row.try_get("credits").map_err(db)?,
-    ))
+    let Some(boundary) = boundary else {
+        // Nothing was posted by then, so every account was empty.
+        return Ok((0, 0));
+    };
+    // The account's totals as stored on its newest line at or before the bound;
+    // no such line means the account had no activity yet.
+    let totals: Option<(i64, i64)> = sqlx::query_as(
+        "SELECT debits_after, credits_after
+           FROM journal_lines
+          WHERE account_id = $1 AND entry_seq <= $2
+          ORDER BY entry_seq DESC, line_no DESC
+          LIMIT 1",
+    )
+    .bind(account.as_uuid())
+    .bind(boundary)
+    .fetch_optional(&mut *conn)
+    .await
+    .map_err(db)?;
+    Ok(totals.unwrap_or((0, 0)))
 }
 
 /// Who opened an account, if it was opened through a client.
