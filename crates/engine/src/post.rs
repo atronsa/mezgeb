@@ -105,7 +105,7 @@ pub async fn post_entry_with(
     loop {
         let result = async {
             let mut tx = options.begin(conn).await?;
-            let posted = post_one(&mut tx, &request, options).await?;
+            let (posted, _) = post_one(&mut tx, &request, options, false).await?;
             options.commit(tx).await?;
             Ok(posted)
         }
@@ -119,16 +119,18 @@ pub async fn post_entry_with(
 
 /// Runs one posting's full logic inside an already-open transaction, up to but
 /// not including the commit: the duplicate, authorization, hold and idempotency
-/// checks, the refund check, the posting itself (`post_in_transaction`), and the
-/// refund record. [`post_entry_with`] wraps one of these in a begin/commit;
-/// [`post_batch`] runs many in one transaction, each in its own savepoint
-/// (ADR-0022). A reused idempotency key returns the original entry (nothing new
-/// is written, so an empty commit around it is a no-op).
+/// checks, the refund check, writing the entry ([`post_body`]) and recording the
+/// refund. With `defer_chain` false it also appends the hash-chain link now and
+/// returns `None`; with it true the link is left to the caller and the inputs
+/// are returned, so [`post_batch`] can append a whole batch's links together
+/// (ADR-0022). [`post_entry_with`] wraps one of these in a begin/commit. A
+/// reused idempotency key returns the original entry with no chain work.
 async fn post_one(
     conn: &mut PgConnection,
     request: &PostRequest,
     options: &PostOptions,
-) -> Result<PostedEntry, LedgerError> {
+    defer_chain: bool,
+) -> Result<(PostedEntry, Option<ChainInputs>), LedgerError> {
     if entry_exists(&mut *conn, request.entry_id).await? {
         return Err(LedgerError::DuplicateEntry(request.entry_id));
     }
@@ -145,7 +147,7 @@ async fn post_one(
     let accounts: Vec<AccountId> = request.draft.lines.iter().map(|l| l.account).collect();
     crate::holds::refuse_held(&mut *conn, &accounts).await?;
     if let Claim::Existing(original) = claim_key(&mut *conn, request, &fingerprint).await? {
-        return Ok(original);
+        return Ok((original, None));
     }
     // A refund is checked against its original with the original's refund
     // tallies locked, so concurrent refunds queue (INV-15). Within a batch,
@@ -158,37 +160,52 @@ async fn post_one(
         }
         None => None,
     };
-    let posted = post_in_transaction(&mut *conn, request.clone(), None, options).await?;
+    let (posted, chain) = post_body(&mut *conn, request.clone(), None, options).await?;
     if let Some((original, totals)) = refund {
         record_refund(&mut *conn, original, &totals).await?;
     }
-    Ok(posted)
+    if defer_chain {
+        Ok((posted, Some(chain)))
+    } else {
+        append_chain(&mut *conn, &posted, &chain, options).await?;
+        Ok((posted, None))
+    }
 }
 
 /// Commits many postings in one transaction (ADR-0022, step 3.03): the chain
 /// head is locked once and the disk flush paid once for the whole batch, instead
 /// of once per entry — the fix for the step 3.01 chain-head write ceiling.
 ///
-/// Each entry runs inside its own savepoint, so one entry's failure (a
+/// Each entry is *written* inside its own savepoint, so one entry's failure (a
 /// duplicate, an overdraw, a reused key, a `Busy` lock wait) rolls back to its
 /// savepoint and is returned to that entry's caller, while the rest of the batch
-/// still commits. Earlier entries' writes are visible to later ones (a released
-/// savepoint's effects stay in the transaction), so running balances
-/// (`debits_after`/`credits_after`, INV-6) and the hash chain (INV-11) extend
-/// across the batch exactly as separate commits would, in request order. The
-/// deferred balance, reversal, refund and period constraints fire once at the
-/// batch commit and pass for every entry the engine already validated in-code.
+/// still commits. The entries are written first and only then appended to the
+/// hash chain, all together at the end: that way the chain head — the single row
+/// every posting serialises on — is held only for the appends and the commit,
+/// not for the whole batch's posting work, which is what lets concurrent batches
+/// through. The appends run in request order, which is sequence order, so the
+/// chain stays single and linear (INV-11).
+///
+/// Earlier entries' writes are visible to later ones (a released savepoint's
+/// effects stay in the transaction), so running balances
+/// (`debits_after`/`credits_after`, INV-6) extend across the batch exactly as
+/// separate commits would. The deferred balance, reversal, refund and period
+/// constraints fire once at the batch commit and pass for every entry the engine
+/// already validated in-code.
 ///
 /// Returns one result per request, in request order. Errs as a whole only if the
-/// shared begin or commit fails (for example a commit-time serialization
-/// conflict); the caller then retries the batch.
+/// shared begin, an append, or the commit fails (for example a commit-time
+/// serialization conflict); the caller then retries the batch.
 pub async fn post_batch(
     conn: &mut PgConnection,
     requests: &[PostRequest],
     options: &PostOptions,
 ) -> Result<Vec<Result<PostedEntry, LedgerError>>, LedgerError> {
     let mut tx = options.begin(conn).await?;
-    let mut results = Vec::with_capacity(requests.len());
+    let mut results: Vec<Result<PostedEntry, LedgerError>> = Vec::with_capacity(requests.len());
+    // Entries written this batch that still need their chain link, with the
+    // index of their result, in request (sequence) order.
+    let mut pending: Vec<(usize, ChainInputs)> = Vec::new();
     for (i, request) in requests.iter().enumerate() {
         // The index is the only dynamic part and is a plain integer.
         let savepoint = format!("mz_batch_{i}");
@@ -196,14 +213,18 @@ pub async fn post_batch(
             .execute(&mut *tx)
             .await
             .map_err(db)?;
-        match post_one(&mut tx, request, options).await {
-            Ok(posted) => {
+        match post_one(&mut tx, request, options, true).await {
+            Ok((posted, chain)) => {
                 sqlx::query(sqlx::AssertSqlSafe(format!(
                     "RELEASE SAVEPOINT {savepoint}"
                 )))
                 .execute(&mut *tx)
                 .await
                 .map_err(db)?;
+                // A reused key returns the original with no new link to append.
+                if let Some(chain) = chain {
+                    pending.push((results.len(), chain));
+                }
                 results.push(Ok(posted));
             }
             Err(error) => {
@@ -217,18 +238,76 @@ pub async fn post_batch(
             }
         }
     }
+    // Append every new entry's chain link, in order, holding the chain head only
+    // now (ADR-0022). An append reads the entry each result refers to.
+    for (index, chain) in &pending {
+        let posted = results[*index]
+            .as_ref()
+            .map_err(|_| storage("a pending chain entry has no posted result"))?;
+        append_chain(&mut tx, posted, chain, options).await?;
+    }
     options.commit(tx).await?;
     Ok(results)
 }
 
+/// What [`append_chain`] needs, beyond the [`PostedEntry`], to add an entry to
+/// the hash chain — carried out of [`post_body`] so the append can be deferred.
+struct ChainInputs {
+    client: ClientId,
+    idempotency_key: IdempotencyKey,
+    recorded_micros: i64,
+    period: i64,
+}
+
+/// Adds a written entry to the hash chain and signs its receipt (ADR-0018).
+/// Separated from [`post_body`] so a batch can write every entry first and then
+/// append them all together, holding the chain head only for the appends and the
+/// commit instead of for the whole batch's work (ADR-0022).
+async fn append_chain(
+    conn: &mut PgConnection,
+    posted: &PostedEntry,
+    chain: &ChainInputs,
+    options: &PostOptions,
+) -> Result<(), LedgerError> {
+    crate::tamper::append_entry(
+        conn,
+        posted,
+        &crate::tamper::Assigned {
+            client: chain.client,
+            idempotency_key: chain.idempotency_key.as_str(),
+            recorded_at: mezgeb_core::Timestamp::from_micros(chain.recorded_micros),
+            period: Some(chain.period),
+        },
+        options.signer.as_deref(),
+    )
+    .await
+    .map(|_receipt| ())
+}
+
 /// Posts inside an open transaction, without committing, after the key has
-/// been claimed. Used by [`post_entry`] and by reversals.
+/// been claimed: writes the entry and chains it. Used by [`post_entry`] and by
+/// reversals.
 pub(crate) async fn post_in_transaction(
     conn: &mut PgConnection,
     request: PostRequest,
     reverses: Option<EntryId>,
     options: &PostOptions,
 ) -> Result<PostedEntry, LedgerError> {
+    let (posted, chain) = post_body(conn, request, reverses, options).await?;
+    append_chain(conn, &posted, &chain, options).await?;
+    Ok(posted)
+}
+
+/// Writes an entry inside an open transaction up to but not including the hash
+/// chain: validates against the locked accounts, inserts the entry and its
+/// lines, and updates the account totals. Returns the posted entry and the
+/// inputs its [`append_chain`] step needs.
+async fn post_body(
+    conn: &mut PgConnection,
+    request: PostRequest,
+    reverses: Option<EntryId>,
+    options: &PostOptions,
+) -> Result<(PostedEntry, ChainInputs), LedgerError> {
     let PostRequest {
         entry_id,
         client_id,
@@ -385,21 +464,17 @@ pub(crate) async fn post_in_transaction(
     )
     .refunding(refunds);
 
-    // 6. Chain it and sign its receipt (ADR-0018). Last, so the chain head
-    //    is held only from here to the commit.
-    crate::tamper::append_entry(
-        conn,
-        &posted,
-        &crate::tamper::Assigned {
-            client: client_id,
-            idempotency_key: idempotency_key.as_str(),
-            recorded_at: mezgeb_core::Timestamp::from_micros(recorded_micros),
-            period: Some(period),
-        },
-        options.signer.as_deref(),
-    )
-    .await?;
-    Ok(posted)
+    // The entry is fully written. The caller appends it to the hash chain
+    // (ADR-0018) — immediately for a solo post, or deferred to the end of a
+    // batch (ADR-0022) — so the chain head is held only for the appends and the
+    // commit, never for the batch's posting work.
+    let chain = ChainInputs {
+        client: client_id,
+        idempotency_key,
+        recorded_micros,
+        period,
+    };
+    Ok((posted, chain))
 }
 
 /// Locks the refund tallies of `original`, creating them on first use, and

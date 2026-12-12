@@ -4,10 +4,10 @@
 
 | | |
 |---|---|
-| Status | Proposed |
+| Status | Accepted |
 | Date | 2026-12-11 |
 | Answers | [ADR-0018](0018-tamper-evidence.md) (the hash chain's single head); [ADR-0012](0012-stored-running-balances.md) (INV-6 `balance_after`); Roadmap [3.03](../roadmap/phase-3-scale-and-integration/03-hot-accounts-and-contention.md); INV-11, INV-12, INV-26 |
-| Implemented in | 3.03 (pending; acceptance at T1 awaits reference hardware) |
+| Implemented in | 3.03 — `post_batch` (engine primitive) + before/after [measurement](../perf/3.03-group-commit-measurement.md); production coordinator and absolute T1 acceptance (reference hardware) still to come |
 
 ## Context
 
@@ -44,13 +44,17 @@ to stop paying the lock-and-flush **once per entry**.
 postings that are ready at the same moment — up to a bounded size, or a short
 time window, whichever comes first — and runs them in **one transaction**:
 
-1. For each posting, in committer order, run the existing posting work
-   (`post_in_transaction` steps 0–6: period lock, account locks, validate,
-   insert the entry, update account totals, insert the lines, append-and-sign the
-   chain link) inside its **own `SAVEPOINT`**.
-2. Lock the chain head **once** for the batch; each entry is hashed onto the
-   running head in turn, so the batch extends the single chain by N links in
-   order.
+1. For each posting, in committer order, run the posting work *up to but not
+   including the chain link* (`post_body`: period lock, account locks, validate,
+   insert the entry, update account totals, insert the lines) inside its **own
+   `SAVEPOINT`**. The chain append is deliberately *not* done here.
+2. Once every entry is written, lock the chain head **once** and append all the
+   surviving entries' links in committer order, so the batch extends the single
+   chain by N links in order. **Deferring the appends to the end is what makes the
+   batch a win**: it holds the chain head only for the appends and the commit. An
+   earlier cut that appended inside each entry's savepoint held the head for the
+   whole batch's posting work, so concurrent batches blocked on it and throughput
+   *collapsed to below solo* — see the measurement.
 3. **One `COMMIT`** — one disk flush — makes all surviving entries durable.
 
 Each caller still submits one posting and awaits one result (its `PostedEntry`
@@ -113,6 +117,13 @@ check (all invariant, concurrency and simulator tests still green; verify clean)
 The **absolute** acceptance criterion (T1 = 200 ops/s under Zipf) needs the pinned
 reference hardware that 3.01's acceptance runs are already parked on, so it is
 deferred with them; this ADR does not claim it.
+
+**Result** ([3.03 measurement](../perf/3.03-group-commit-measurement.md)): on the
+dev box, 16 concurrent workers, payment-only, a modest batch (8–16) gives
+**~1.6–1.7× the solo entries/s**; larger batches (32+) regress as the per-batch
+account-lock hold time dominates. The chain-head ceiling lifts and *hands off* to
+the secondary account contention, exactly as projected above. Correctness held
+throughout (batch, posting, periods and refund suites green; verify clean).
 
 ## Alternatives considered
 
