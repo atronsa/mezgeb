@@ -12,8 +12,8 @@
 //! | `MEZGEB_REQUEST_TIMEOUT_MS` | `10000` | How long a request may take before the client is told to retry |
 //! | `MEZGEB_BODY_LIMIT_BYTES` | `65536` | The largest request body accepted |
 //! | `MEZGEB_DB_POOL` | `16` | Database connections |
-//! | `MEZGEB_BATCH_MAX` | `16` | Largest group commit (ADR-0022); `0` or `1` posts each entry on its own |
-//! | `MEZGEB_BATCH_WINDOW_MS` | `2` | How long a forming batch waits for more postings after its first |
+//! | `MEZGEB_BATCH_MAX` | `0` (off) | Largest group commit (ADR-0022); `0` or `1` posts each entry on its own. Off by default: the single-committer coordinator measured as a throughput regression (see `docs/perf/3.03-group-commit-measurement.md`) |
+//! | `MEZGEB_BATCH_WINDOW_MS` | `2` | How long a forming batch waits for more postings after its first (only when batching is on) |
 //! | `MEZGEB_ADDRESS_FAILURE_LIMIT` | `0` | Failed logins and refused tokens per second per source address, in bursts of ten times that; `0` turns the limit off (ADR-0021) |
 //! | `MEZGEB_ALLOW_DEVELOPMENT_KEY` | unset | `true` lets the service start with the published development signing key, `deploy/signing.dev.hex`; otherwise it refuses it |
 //! | `MEZGEB_CLIENT_ADDRESS` | `peer` | Where the source address comes from: `peer` (the TCP connection) or `x-forwarded-for` (the last entry, added by the operator's own proxy; only when the service is reachable through it alone) |
@@ -79,7 +79,12 @@ impl Config {
             request_timeout: Duration::from_millis(number("MEZGEB_REQUEST_TIMEOUT_MS", 10_000)?),
             body_limit: number("MEZGEB_BODY_LIMIT_BYTES", 65_536)?,
             pool_size: number("MEZGEB_DB_POOL", 16)?,
-            batch_max: number("MEZGEB_BATCH_MAX", 16)?,
+            // Off by default: the single-committer coordinator measured as a
+            // throughput regression under concurrent load (it forfeits the
+            // parallelism the pooled write path and Postgres WAL group commit
+            // already give). See docs/perf/3.03-group-commit-measurement.md; the
+            // multi-committer redesign is the next 3.03 increment.
+            batch_max: number("MEZGEB_BATCH_MAX", 0)?,
             batch_window: Duration::from_millis(number("MEZGEB_BATCH_WINDOW_MS", 2)?),
             address_limit: AddressLimit {
                 per_second: number("MEZGEB_ADDRESS_FAILURE_LIMIT", 0)?,
