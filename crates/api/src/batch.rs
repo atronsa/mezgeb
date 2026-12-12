@@ -12,8 +12,15 @@
 //! the only throughput/latency knobs (see `docs/perf/3.03-group-commit-measurement.md`).
 //!
 //! The committer is started by `AppState` when `MEZGEB_BATCH_MAX >= 2`; below
-//! that the service posts each entry on its own, exactly as before, which is the
-//! roll-back path.
+//! that the service posts each entry on its own, exactly as before.
+//!
+//! **Off by default.** A single committer measured as a *throughput regression*
+//! under concurrent load: funnelling every write through one connection forfeits
+//! the parallelism the pooled write path and Postgres's own WAL group commit
+//! already provide (see `docs/perf/3.03-group-commit-measurement.md`). The win
+//! measured for group commit came from *concurrent* batchers, so the planned
+//! replacement is a small pool of committers, each batching, that contend only
+//! briefly on the chain-head append. Until that lands, the default is off.
 
 use std::time::Duration;
 

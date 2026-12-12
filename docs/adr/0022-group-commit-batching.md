@@ -7,7 +7,20 @@
 | Status | Accepted |
 | Date | 2026-12-11 |
 | Answers | [ADR-0018](0018-tamper-evidence.md) (the hash chain's single head); [ADR-0012](0012-stored-running-balances.md) (INV-6 `balance_after`); Roadmap [3.03](../roadmap/phase-3-scale-and-integration/03-hot-accounts-and-contention.md); INV-11, INV-12, INV-26 |
-| Implemented in | 3.03 — `post_batch` (engine primitive) + before/after [measurement](../perf/3.03-group-commit-measurement.md) + the live API coordinator (`crates/api/src/batch.rs`, `MEZGEB_BATCH_MAX`); absolute T1 acceptance on reference hardware still to come |
+| Implemented in | 3.03 — `post_batch` (engine primitive) + before/after [measurement](../perf/3.03-group-commit-measurement.md) + the live API coordinator (`crates/api/src/batch.rs`, `MEZGEB_BATCH_MAX`, **off by default** pending the redesign below); absolute T1 acceptance on reference hardware still to come |
+
+> **Update (2026-12-12): the coordinator must use many committers, not one.**
+> The first coordinator was a *single* committer, so that one writer removed the
+> chain-head contention outright. Measured under the Zipf workload it is a
+> throughput **regression** (~0.5×): funnelling every write through one
+> connection forfeits the parallelism the pooled write path and Postgres's own
+> WAL group commit already provide. The win this ADR predicted lives in
+> *concurrent* batchers — so the coordinator is off by default, and the next
+> increment replaces the single committer with a small pool of committers, each
+> batching, that contend only briefly on the chain-head append. Evidence:
+> [the measurement](../perf/3.03-group-commit-measurement.md). The decision below
+> (group commit, deferred appends, invariants) stands; only the committer count
+> changes.
 
 ## Context
 
