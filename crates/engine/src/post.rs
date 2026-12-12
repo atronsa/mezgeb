@@ -250,6 +250,25 @@ pub async fn post_batch(
     Ok(results)
 }
 
+/// [`post_batch`] with the engine's standard retry on a retryable whole-batch
+/// failure (a deadlock or serialization conflict at the shared commit; ADR-0007).
+/// The group-commit coordinator uses this so a batch that loses a commit race is
+/// retried as a unit, exactly as [`post_entry_with`] retries a solo post. A
+/// per-entry error is returned in its slot, not retried.
+pub async fn post_batch_with_retry(
+    conn: &mut PgConnection,
+    requests: &[PostRequest],
+    options: &PostOptions,
+) -> Result<Vec<Result<PostedEntry, LedgerError>>, LedgerError> {
+    let mut attempt = 1;
+    loop {
+        match post_batch(conn, requests, options).await {
+            Err(error) if options.retry_after(&error, attempt).await => attempt += 1,
+            other => return other,
+        }
+    }
+}
+
 /// What [`append_chain`] needs, beyond the [`PostedEntry`], to add an entry to
 /// the hash chain — carried out of [`post_body`] so the append can be deferred.
 struct ChainInputs {

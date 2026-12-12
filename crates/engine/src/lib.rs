@@ -71,8 +71,8 @@ pub use offline_receipts::{
 };
 pub use periods::{Period, PeriodStatus, all_periods, current_period};
 pub use post::{
-    PostRequest, lookup_by_idempotency_key, post_batch, post_entry, post_entry_with, reverse_entry,
-    reverse_entry_with,
+    PostRequest, lookup_by_idempotency_key, post_batch, post_batch_with_retry, post_entry,
+    post_entry_with, reverse_entry, reverse_entry_with,
 };
 pub use reports::{
     AsOf, GeneralLedger, GeneralLedgerLine, LedgerCursor, LedgerPage, TrialBalance,
