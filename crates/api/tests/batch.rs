@@ -34,6 +34,7 @@ async fn the_batched_path_commits_concurrent_posts_and_keeps_the_chain_clean()
     let Some(server) = TestServer::start_batched(
         Duration::from_secs(30),
         BatchPolicy {
+            committers: 3,
             max: 8,
             window: Duration::from_millis(5),
         },

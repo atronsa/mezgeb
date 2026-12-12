@@ -11,6 +11,9 @@ mezgeb-core.workspace = true
 # Without `test-hooks`: build with `cargo build --release -p mezgeb-bench`
 # so the numbers come from the engine as it ships.
 mezgeb-engine.workspace = true
+# For `--coordinator`: drives the real service group-commit coordinator
+# (ADR-0022) so its Zipf before/after measures the code that ships.
+mezgeb-api = { path = "../api" }
 # The soak test writes its time series as JSON for the dashboard to read.
 serde = { workspace = true }
 serde_json = { workspace = true }

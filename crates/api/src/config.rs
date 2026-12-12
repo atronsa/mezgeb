@@ -13,6 +13,7 @@
 //! | `MEZGEB_BODY_LIMIT_BYTES` | `65536` | The largest request body accepted |
 //! | `MEZGEB_DB_POOL` | `16` | Database connections |
 //! | `MEZGEB_BATCH_MAX` | `0` (off) | Largest group commit (ADR-0022); `0` or `1` posts each entry on its own. Off by default: the single-committer coordinator measured as a throughput regression (see `docs/perf/3.03-group-commit-measurement.md`) |
+//! | `MEZGEB_BATCH_COMMITTERS` | `4` | How many committers batch concurrently when batching is on (each holds one pool connection) |
 //! | `MEZGEB_BATCH_WINDOW_MS` | `2` | How long a forming batch waits for more postings after its first (only when batching is on) |
 //! | `MEZGEB_ADDRESS_FAILURE_LIMIT` | `0` | Failed logins and refused tokens per second per source address, in bursts of ten times that; `0` turns the limit off (ADR-0021) |
 //! | `MEZGEB_ALLOW_DEVELOPMENT_KEY` | unset | `true` lets the service start with the published development signing key, `deploy/signing.dev.hex`; otherwise it refuses it |
@@ -41,6 +42,8 @@ pub struct Config {
     pub address_limit: AddressLimit,
     /// Largest group commit; below 2 the coordinator is off (ADR-0022).
     pub batch_max: usize,
+    /// How many committers batch concurrently when the coordinator is on.
+    pub batch_committers: usize,
     /// How long a forming batch waits for more postings after its first.
     pub batch_window: Duration,
 }
@@ -85,6 +88,7 @@ impl Config {
             // already give). See docs/perf/3.03-group-commit-measurement.md; the
             // multi-committer redesign is the next 3.03 increment.
             batch_max: number("MEZGEB_BATCH_MAX", 0)?,
+            batch_committers: number("MEZGEB_BATCH_COMMITTERS", 4)?,
             batch_window: Duration::from_millis(number("MEZGEB_BATCH_WINDOW_MS", 2)?),
             address_limit: AddressLimit {
                 per_second: number("MEZGEB_ADDRESS_FAILURE_LIMIT", 0)?,
