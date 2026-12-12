@@ -309,6 +309,24 @@ pub struct LedgerPage {
     pub next: Option<LedgerCursor>,
 }
 
+/// The sequence of the newest entry recorded strictly before `time`, or 0 if
+/// none. INV-12 (recorded_time strictly increasing with the sequence) makes this
+/// the sequence bound for "recorded before `time`": a line is recorded before
+/// `time` exactly when its `entry_seq` is at most this value.
+async fn sequence_before(conn: &mut PgConnection, time: Timestamp) -> Result<i64, LedgerError> {
+    let seq: Option<i64> = sqlx::query_scalar(
+        "SELECT sequence FROM journal_entries
+          WHERE recorded_time < timestamptz 'epoch' + $1::bigint * interval '1 microsecond'
+          ORDER BY recorded_time DESC, sequence DESC
+          LIMIT 1",
+    )
+    .bind(time.as_micros())
+    .fetch_optional(&mut *conn)
+    .await
+    .map_err(db)?;
+    Ok(seq.unwrap_or(0))
+}
+
 /// A page of the general ledger of `account` from `from` (inclusive) to
 /// `to` (exclusive), by recording time, starting after `after`.
 pub async fn general_ledger_page(
@@ -323,41 +341,55 @@ pub async fn general_ledger_page(
     let (after_sequence, after_line) = after.map_or((-1, -1), |c| {
         (i64::try_from(c.sequence).unwrap_or(i64::MAX), c.line_no)
     });
-    // Before the page: everything recorded before `from`, and the lines of
-    // the range up to the cursor.
+    // INV-12 makes recorded_time strictly increase with the posting sequence, so
+    // the time window [from, to) is exactly the sequence window
+    // (seq_before_from, seq_before_to]. Mapping the two bounds once lets the page
+    // read journal_lines by its covering index — no time filter, and a join only
+    // to fetch the handful of returned entries' columns (step 3.02, move #2).
+    let seq_before_from = sequence_before(conn, from).await?;
+    let seq_before_to = sequence_before(conn, to).await?;
+
+    // Before the page: the account's balance on its newest line up to the cursor
+    // (when paging) or up to the last line before `from` (the first page). Each
+    // line stores the account's running totals (INV-6), so the opening balance is
+    // one index-only lookup, not a sum over the history.
+    let (cutoff_seq, cutoff_line) = if after.is_some() {
+        (after_sequence, after_line)
+    } else {
+        (seq_before_from, i16::MAX)
+    };
     let opening: i64 = sqlx::query_scalar(
-        "SELECT coalesce(sum(CASE l.side WHEN $2 THEN l.amount ELSE -l.amount END), 0)::bigint
-           FROM journal_lines l JOIN journal_entries e ON e.id = l.entry_id
-          WHERE l.account_id = $1
-            AND (e.recorded_time < timestamptz 'epoch' + $3::bigint * interval '1 microsecond'
-                 OR (e.recorded_time < timestamptz 'epoch' + $4::bigint * interval '1 microsecond'
-                     AND (e.sequence, l.line_no) <= ($5::bigint, $6::int2)))",
+        "SELECT coalesce((
+             SELECT CASE WHEN $2 = 'debit' THEN debits_after - credits_after
+                         ELSE credits_after - debits_after END
+               FROM journal_lines
+              WHERE account_id = $1 AND (entry_seq, line_no) <= ($3::bigint, $4::int2)
+              ORDER BY entry_seq DESC, line_no DESC
+              LIMIT 1), 0)::bigint",
     )
     .bind(account.id().as_uuid())
     .bind(normal.as_str())
-    .bind(from.as_micros())
-    .bind(to.as_micros())
-    .bind(after_sequence)
-    .bind(after_line)
+    .bind(cutoff_seq)
+    .bind(cutoff_line)
     .fetch_one(&mut *conn)
     .await
     .map_err(db)?;
 
     let rows = sqlx::query(
-        "SELECT e.id, e.sequence, l.line_no,
+        "SELECT e.id, l.entry_seq AS sequence, l.line_no,
                 (extract(epoch FROM e.recorded_time) * 1000000)::bigint AS recorded_micros,
                 l.side, l.amount
            FROM journal_lines l JOIN journal_entries e ON e.id = l.entry_id
           WHERE l.account_id = $1
-            AND e.recorded_time >= timestamptz 'epoch' + $2::bigint * interval '1 microsecond'
-            AND e.recorded_time < timestamptz 'epoch' + $3::bigint * interval '1 microsecond'
-            AND (e.sequence, l.line_no) > ($4::bigint, $5::int2)
-          ORDER BY e.sequence, l.line_no
+            AND l.entry_seq > $2::bigint
+            AND l.entry_seq <= $3::bigint
+            AND (l.entry_seq, l.line_no) > ($4::bigint, $5::int2)
+          ORDER BY l.entry_seq, l.line_no
           LIMIT $6",
     )
     .bind(account.id().as_uuid())
-    .bind(from.as_micros())
-    .bind(to.as_micros())
+    .bind(seq_before_from)
+    .bind(seq_before_to)
     .bind(after_sequence)
     .bind(after_line)
     .bind(limit + 1)
