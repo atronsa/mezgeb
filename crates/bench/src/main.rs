@@ -74,6 +74,7 @@ use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
 use sqlx::{Connection, Executor, PgConnection, PgPool};
 use uuid::Uuid;
 
+mod batch;
 mod load;
 mod realistic;
 mod recon;
@@ -207,6 +208,9 @@ pub(crate) struct Config {
     pub(crate) load_entries: u64,
     /// Load: the persistent database to (re)create and fill.
     pub(crate) load_db: String,
+    /// Group-commit before/after micro-benchmark (step 3.03, ADR-0022): the
+    /// batch size for the batched phase. 0 means do not run it. See `batch.rs`.
+    pub(crate) batch: usize,
 }
 
 /// The benchmark's signing key: postings sign their receipts as the
@@ -240,6 +244,7 @@ fn parse(args: &[String]) -> Result<Config> {
         load: false,
         load_entries: 1_000_000,
         load_db: "mezgeb_load".to_owned(),
+        batch: 0,
     };
     let mut args = args.iter().skip(1);
     while let Some(flag) = args.next() {
@@ -278,6 +283,7 @@ fn parse(args: &[String]) -> Result<Config> {
             "--metrics-out" => config.metrics_out = Some(value.clone()),
             "--entries" => config.load_entries = value.parse()?,
             "--load-db" => config.load_db = value.clone(),
+            "--batch" => config.batch = value.parse()?,
             "--scenarios" => {
                 config.scenarios = value
                     .split(',')
@@ -320,6 +326,9 @@ fn parse(args: &[String]) -> Result<Config> {
         if config.load_db.is_empty() {
             return Err("--load-db must not be empty".into());
         }
+    }
+    if config.batch == 1 {
+        return Err("--batch must be at least 2 (it is the batched phase's size)".into());
     }
     Ok(config)
 }
@@ -770,6 +779,9 @@ async fn run(config: Config) -> Result<bool> {
     }
     if config.load {
         return load::run(config).await;
+    }
+    if config.batch > 0 {
+        return batch::run(config).await;
     }
     if config.workload {
         return realistic::run(config).await;
