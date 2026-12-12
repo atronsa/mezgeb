@@ -7,7 +7,7 @@
 | Status | Accepted |
 | Date | 2026-12-11 |
 | Answers | [ADR-0018](0018-tamper-evidence.md) (the hash chain's single head); [ADR-0012](0012-stored-running-balances.md) (INV-6 `balance_after`); Roadmap [3.03](../roadmap/phase-3-scale-and-integration/03-hot-accounts-and-contention.md); INV-11, INV-12, INV-26 |
-| Implemented in | 3.03 — `post_batch` (engine primitive) + before/after [measurement](../perf/3.03-group-commit-measurement.md); production coordinator and absolute T1 acceptance (reference hardware) still to come |
+| Implemented in | 3.03 — `post_batch` (engine primitive) + before/after [measurement](../perf/3.03-group-commit-measurement.md) + the live API coordinator (`crates/api/src/batch.rs`, `MEZGEB_BATCH_MAX`); absolute T1 acceptance on reference hardware still to come |
 
 ## Context
 
