@@ -190,13 +190,22 @@ pub(crate) async fn execute(
             let escrow_uuid = Uuid::now_v7();
             let escrow: AccountId = escrow_uuid.to_string().parse()?;
             let mut store = PgStore::new(pool.clone(), client()?);
-            store
+            // Opening the escrow account posts an opening entry, which takes the
+            // chain-head lock and so can come back Busy under contention. Count it
+            // as a busy like every other write here; a bare `?` would abort the
+            // whole run on one transient conflict.
+            match store
                 .open_account(
                     escrow,
                     chart,
                     &format!("2010:cust-e{}", escrow_uuid.simple()),
                 )
-                .await?;
+                .await
+            {
+                Ok(_) => {}
+                Err(LedgerError::Busy) => return Ok(Outcome::Busy),
+                Err(error) => return Err(Box::new(error)),
+            }
             let hold = HoldId::from_uuid(Uuid::now_v7())?;
             let amount = PositiveAmount::new(etb(op.amount))?;
             let place = PlaceHold {
