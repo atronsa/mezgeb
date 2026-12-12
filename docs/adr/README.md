@@ -34,6 +34,7 @@ back to the reason it exists.
 | [0020](0020-reconciliation.md) | Reconciliation matches without guessing, the ledger wins, and money breaks are resolved through suspense entries | Architecture §5.9; ADR-0002 | Accepted |
 | [0021](0021-unauthenticated-traffic-limits.md) | Callers who have not authenticated are limited globally, optionally by address, and their refusals are audited in summary | ADR-0017, ADR-0018; TM-01, TM-03 | Accepted |
 | [0022](0022-group-commit-batching.md) | Postings commit in batches: one chain-head lock and one flush amortised over many entries | Roadmap 3.03; ADR-0018; INV-11, INV-12, INV-26 | Accepted |
+| [0023](0023-hot-account-contention.md) | Hot-account contention: shard write-hot internal aggregate accounts, summed for reporting — not deferred application; gated on reference-hardware T1 evidence | Roadmap 3.03; ADR-0022, ADR-0012; INV-6, INV-8 | Proposed |
 
 Every question in [architecture §5](../architecture.md#5-the-ten-architectural-questions)
 maps to at least one ADR.
