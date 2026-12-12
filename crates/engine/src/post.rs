@@ -105,37 +105,7 @@ pub async fn post_entry_with(
     loop {
         let result = async {
             let mut tx = options.begin(conn).await?;
-            if entry_exists(&mut tx, request.entry_id).await? {
-                return Err(LedgerError::DuplicateEntry(request.entry_id));
-            }
-            if request.authorization.is_some() && request.draft.refunds.is_some() {
-                return Err(LedgerError::RefundAsAdjustment);
-            }
-            let fingerprint = match &request.authorization {
-                None => request.draft.fingerprint(),
-                Some(auth) => {
-                    Authorization::check(EntryKind::Adjustment, Some(auth))?;
-                    adjustment_fingerprint(&request.draft, auth)
-                }
-            };
-            let accounts: Vec<AccountId> = request.draft.lines.iter().map(|l| l.account).collect();
-            crate::holds::refuse_held(&mut tx, &accounts).await?;
-            if let Claim::Existing(original) = claim_key(&mut tx, &request, &fingerprint).await? {
-                return Ok(original);
-            }
-            // A refund is checked against its original with the original's
-            // refund tallies locked, so concurrent refunds queue (INV-15).
-            let refund = match request.draft.refunds {
-                Some(original) => {
-                    let totals = check_refund(&mut tx, original, &request.draft.lines).await?;
-                    Some((original, totals))
-                }
-                None => None,
-            };
-            let posted = post_in_transaction(&mut tx, request.clone(), None, options).await?;
-            if let Some((original, totals)) = refund {
-                record_refund(&mut tx, original, &totals).await?;
-            }
+            let posted = post_one(&mut tx, &request, options).await?;
             options.commit(tx).await?;
             Ok(posted)
         }
@@ -145,6 +115,110 @@ pub async fn post_entry_with(
             other => return other,
         }
     }
+}
+
+/// Runs one posting's full logic inside an already-open transaction, up to but
+/// not including the commit: the duplicate, authorization, hold and idempotency
+/// checks, the refund check, the posting itself (`post_in_transaction`), and the
+/// refund record. [`post_entry_with`] wraps one of these in a begin/commit;
+/// [`post_batch`] runs many in one transaction, each in its own savepoint
+/// (ADR-0022). A reused idempotency key returns the original entry (nothing new
+/// is written, so an empty commit around it is a no-op).
+async fn post_one(
+    conn: &mut PgConnection,
+    request: &PostRequest,
+    options: &PostOptions,
+) -> Result<PostedEntry, LedgerError> {
+    if entry_exists(&mut *conn, request.entry_id).await? {
+        return Err(LedgerError::DuplicateEntry(request.entry_id));
+    }
+    if request.authorization.is_some() && request.draft.refunds.is_some() {
+        return Err(LedgerError::RefundAsAdjustment);
+    }
+    let fingerprint = match &request.authorization {
+        None => request.draft.fingerprint(),
+        Some(auth) => {
+            Authorization::check(EntryKind::Adjustment, Some(auth))?;
+            adjustment_fingerprint(&request.draft, auth)
+        }
+    };
+    let accounts: Vec<AccountId> = request.draft.lines.iter().map(|l| l.account).collect();
+    crate::holds::refuse_held(&mut *conn, &accounts).await?;
+    if let Claim::Existing(original) = claim_key(&mut *conn, request, &fingerprint).await? {
+        return Ok(original);
+    }
+    // A refund is checked against its original with the original's refund
+    // tallies locked, so concurrent refunds queue (INV-15). Within a batch,
+    // a later entry sees an earlier one's released tally update, so two refunds
+    // of the same original in one batch still accumulate against the cap.
+    let refund = match request.draft.refunds {
+        Some(original) => {
+            let totals = check_refund(&mut *conn, original, &request.draft.lines).await?;
+            Some((original, totals))
+        }
+        None => None,
+    };
+    let posted = post_in_transaction(&mut *conn, request.clone(), None, options).await?;
+    if let Some((original, totals)) = refund {
+        record_refund(&mut *conn, original, &totals).await?;
+    }
+    Ok(posted)
+}
+
+/// Commits many postings in one transaction (ADR-0022, step 3.03): the chain
+/// head is locked once and the disk flush paid once for the whole batch, instead
+/// of once per entry — the fix for the step 3.01 chain-head write ceiling.
+///
+/// Each entry runs inside its own savepoint, so one entry's failure (a
+/// duplicate, an overdraw, a reused key, a `Busy` lock wait) rolls back to its
+/// savepoint and is returned to that entry's caller, while the rest of the batch
+/// still commits. Earlier entries' writes are visible to later ones (a released
+/// savepoint's effects stay in the transaction), so running balances
+/// (`debits_after`/`credits_after`, INV-6) and the hash chain (INV-11) extend
+/// across the batch exactly as separate commits would, in request order. The
+/// deferred balance, reversal, refund and period constraints fire once at the
+/// batch commit and pass for every entry the engine already validated in-code.
+///
+/// Returns one result per request, in request order. Errs as a whole only if the
+/// shared begin or commit fails (for example a commit-time serialization
+/// conflict); the caller then retries the batch.
+pub async fn post_batch(
+    conn: &mut PgConnection,
+    requests: &[PostRequest],
+    options: &PostOptions,
+) -> Result<Vec<Result<PostedEntry, LedgerError>>, LedgerError> {
+    let mut tx = options.begin(conn).await?;
+    let mut results = Vec::with_capacity(requests.len());
+    for (i, request) in requests.iter().enumerate() {
+        // The index is the only dynamic part and is a plain integer.
+        let savepoint = format!("mz_batch_{i}");
+        sqlx::query(sqlx::AssertSqlSafe(format!("SAVEPOINT {savepoint}")))
+            .execute(&mut *tx)
+            .await
+            .map_err(db)?;
+        match post_one(&mut tx, request, options).await {
+            Ok(posted) => {
+                sqlx::query(sqlx::AssertSqlSafe(format!(
+                    "RELEASE SAVEPOINT {savepoint}"
+                )))
+                .execute(&mut *tx)
+                .await
+                .map_err(db)?;
+                results.push(Ok(posted));
+            }
+            Err(error) => {
+                sqlx::query(sqlx::AssertSqlSafe(format!(
+                    "ROLLBACK TO SAVEPOINT {savepoint}"
+                )))
+                .execute(&mut *tx)
+                .await
+                .map_err(db)?;
+                results.push(Err(error));
+            }
+        }
+    }
+    options.commit(tx).await?;
+    Ok(results)
 }
 
 /// Posts inside an open transaction, without committing, after the key has
