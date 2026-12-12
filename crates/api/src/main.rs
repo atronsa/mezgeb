@@ -77,6 +77,26 @@ async fn run() -> Result<(), String> {
     };
     drop(conn);
     tracing::info!(key_id = signer.key_id(), "signing key loaded");
+    let options = PostOptions {
+        signer: Some(Arc::new(signer)),
+        ..PostOptions::default()
+    };
+    // Group-commit batching (ADR-0022), on unless MEZGEB_BATCH_MAX < 2.
+    let coordinator = (config.batch_max >= 2).then(|| {
+        tracing::info!(
+            max = config.batch_max,
+            window_ms = config.batch_window.as_millis() as u64,
+            "group-commit batching on"
+        );
+        mezgeb_api::batch::Coordinator::start(
+            pool.clone(),
+            options.clone(),
+            mezgeb_api::batch::BatchPolicy {
+                max: config.batch_max,
+                window: config.batch_window,
+            },
+        )
+    });
     let state = AppState {
         pool,
         chart: Arc::new(chart),
@@ -85,10 +105,8 @@ async fn run() -> Result<(), String> {
         limits: Arc::new(Limits::with_address_limit(config.address_limit)),
         refusals: Arc::default(),
         registry: Arc::new(TemplateRegistry::standard()),
-        options: PostOptions {
-            signer: Some(Arc::new(signer)),
-            ..PostOptions::default()
-        },
+        options,
+        coordinator,
         issuer,
         tasks: TaskTracker::new(),
         request_timeout: config.request_timeout,

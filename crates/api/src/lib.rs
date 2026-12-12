@@ -23,6 +23,7 @@
 //! back, never cut off part-way; graceful shutdown waits for every one.
 
 pub mod auth;
+pub mod batch;
 pub mod config;
 mod http;
 pub mod offline_books;
@@ -66,6 +67,10 @@ pub struct AppState {
     pub refusals: Arc<Refusals>,
     pub registry: Arc<TemplateRegistry>,
     pub options: PostOptions,
+    /// The group-commit coordinator (ADR-0022). `Some` batches concurrent posts
+    /// through one committer; `None` posts each entry on its own (the roll-back
+    /// path, `MEZGEB_BATCH_MAX < 2`).
+    pub coordinator: Option<crate::batch::Coordinator>,
     /// The P-256 key that signs device certificates and vouchers; without
     /// it the offline endpoints answer `503 offline_unavailable`.
     pub issuer: Option<Arc<IssuerKey>>,

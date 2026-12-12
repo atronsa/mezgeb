@@ -13,6 +13,7 @@ use std::time::Duration;
 
 use mezgeb_api::auth::Permissions;
 use mezgeb_api::auth::rate::Limits;
+use mezgeb_api::batch::{BatchPolicy, Coordinator};
 use mezgeb_api::{AppState, serve};
 use mezgeb_core::{ActorId, Chart, Timestamp};
 use mezgeb_engine::PostOptions;
@@ -230,24 +231,55 @@ impl TestServer {
         timeout: Duration,
         limits: Limits,
     ) -> Result<TestServer, Box<dyn std::error::Error>> {
+        TestServer::build(db, timeout, limits, None).await
+    }
+
+    /// A server on a fresh, migrated database with group-commit batching on
+    /// (ADR-0022), or `None` without a test database.
+    pub async fn start_batched(
+        timeout: Duration,
+        policy: BatchPolicy,
+    ) -> Result<Option<TestServer>, Box<dyn std::error::Error>> {
+        let Some(server) = support::Server::from_env()? else {
+            return Ok(None);
+        };
+        let db = server.migrated().await?;
+        Ok(Some(
+            TestServer::build(db, timeout, Limits::default(), Some(policy)).await?,
+        ))
+    }
+
+    /// A server on an existing database, with these limits and an optional
+    /// group-commit coordinator.
+    async fn build(
+        db: support::TestDb,
+        timeout: Duration,
+        limits: Limits,
+        policy: Option<BatchPolicy>,
+    ) -> Result<TestServer, Box<dyn std::error::Error>> {
         let chart = Chart::from_toml(include_str!("../../../../charts/wallet-provider.toml"))?;
         let permissions = Permissions::built_in()?;
         seed(&db, &permissions).await?;
         let signer = mezgeb_engine::Signer::from_hex(SIGNING_SEED)?;
         signer.register(&mut db.app().await?).await?;
+        let pool = db.app_pool_of(16).await?;
+        let options = PostOptions {
+            lock_timeout: Duration::from_secs(20),
+            signer: Some(Arc::new(signer)),
+            ..PostOptions::default()
+        };
+        let coordinator =
+            policy.map(|policy| Coordinator::start(pool.clone(), options.clone(), policy));
         let state = AppState {
-            pool: db.app_pool_of(16).await?,
+            pool,
             chart: Arc::new(chart),
             permissions: Arc::new(permissions),
             token_ttl: Duration::from_secs(900),
             limits: Arc::new(limits),
             refusals: Arc::default(),
             registry: Arc::new(TemplateRegistry::standard()),
-            options: PostOptions {
-                lock_timeout: Duration::from_secs(20),
-                signer: Some(Arc::new(signer)),
-                ..PostOptions::default()
-            },
+            options,
+            coordinator,
             issuer: Some(Arc::new(mezgeb_engine::IssuerKey::from_hex(ISSUER_SEED)?)),
             tasks: TaskTracker::new(),
             request_timeout: timeout,

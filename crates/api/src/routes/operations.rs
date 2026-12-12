@@ -139,7 +139,11 @@ async fn operation(
     post_draft(&state, caller, key, draft).await
 }
 
-/// Posts a draft as the caller, idempotently, and answers with the entry.
+/// Posts a draft as the caller, idempotently, and answers with the entry. When
+/// group-commit batching is on (ADR-0022) the posting is submitted to the shared
+/// committer and its result awaited; otherwise it is posted on its own. Either
+/// way the write runs in a tracked task, so a timeout or a lost client never
+/// cancels it part-way.
 async fn post_draft(
     state: &AppState,
     caller: Principal,
@@ -147,15 +151,25 @@ async fn post_draft(
     draft: EntryDraft,
 ) -> ApiResult {
     let entry_id = new_entry_id()?;
+    let request = PostRequest::new(entry_id, caller.client, key, draft);
     let record = state
         .write({
             let state = state.clone();
             async move {
-                let mut conn = connection(&state).await?;
-                let request = PostRequest::new(entry_id, caller.client, key, draft);
-                let posted =
-                    mezgeb_engine::post_entry_with(&mut conn, request, &state.options).await?;
-                entry_response(&mut conn, posted.id()).await
+                match &state.coordinator {
+                    Some(coordinator) => {
+                        let posted = coordinator.submit(request).await?;
+                        let mut conn = connection(&state).await?;
+                        entry_response(&mut conn, posted.id()).await
+                    }
+                    None => {
+                        let mut conn = connection(&state).await?;
+                        let posted =
+                            mezgeb_engine::post_entry_with(&mut conn, request, &state.options)
+                                .await?;
+                        entry_response(&mut conn, posted.id()).await
+                    }
+                }
             }
         })
         .await?;
