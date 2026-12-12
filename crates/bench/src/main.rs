@@ -75,6 +75,7 @@ use sqlx::{Connection, Executor, PgConnection, PgPool};
 use uuid::Uuid;
 
 mod batch;
+mod coordinator;
 mod load;
 mod realistic;
 mod recon;
@@ -211,6 +212,15 @@ pub(crate) struct Config {
     /// Group-commit before/after micro-benchmark (step 3.03, ADR-0022): the
     /// batch size for the batched phase. 0 means do not run it. See `batch.rs`.
     pub(crate) batch: usize,
+    /// Coordinator Zipf before/after (step 3.03, ADR-0022): the batch size for
+    /// the batched phase, which routes payments through the real service
+    /// coordinator. 0 means do not run it. See `coordinator.rs`.
+    pub(crate) coordinator: usize,
+    /// Coordinator: how long a forming batch waits for more postings, in
+    /// milliseconds (the coordinator's fill window).
+    pub(crate) window_ms: u64,
+    /// Coordinator: how many committers batch concurrently (ADR-0022 redesign).
+    pub(crate) committers: usize,
 }
 
 /// The benchmark's signing key: postings sign their receipts as the
@@ -245,6 +255,9 @@ fn parse(args: &[String]) -> Result<Config> {
         load_entries: 1_000_000,
         load_db: "mezgeb_load".to_owned(),
         batch: 0,
+        coordinator: 0,
+        window_ms: 2,
+        committers: 4,
     };
     let mut args = args.iter().skip(1);
     while let Some(flag) = args.next() {
@@ -284,6 +297,9 @@ fn parse(args: &[String]) -> Result<Config> {
             "--entries" => config.load_entries = value.parse()?,
             "--load-db" => config.load_db = value.clone(),
             "--batch" => config.batch = value.parse()?,
+            "--coordinator" => config.coordinator = value.parse()?,
+            "--window-ms" => config.window_ms = value.parse()?,
+            "--committers" => config.committers = value.parse()?,
             "--scenarios" => {
                 config.scenarios = value
                     .split(',')
@@ -329,6 +345,12 @@ fn parse(args: &[String]) -> Result<Config> {
     }
     if config.batch == 1 {
         return Err("--batch must be at least 2 (it is the batched phase's size)".into());
+    }
+    if config.coordinator == 1 {
+        return Err("--coordinator must be at least 2 (it is the batch size)".into());
+    }
+    if config.coordinator > 0 && config.committers == 0 {
+        return Err("--committers must be at least 1".into());
     }
     Ok(config)
 }
@@ -782,6 +804,9 @@ async fn run(config: Config) -> Result<bool> {
     }
     if config.batch > 0 {
         return batch::run(config).await;
+    }
+    if config.coordinator > 0 {
+        return coordinator::run(config).await;
     }
     if config.workload {
         return realistic::run(config).await;

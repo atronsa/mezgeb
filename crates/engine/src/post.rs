@@ -202,6 +202,30 @@ pub async fn post_batch(
     options: &PostOptions,
 ) -> Result<Vec<Result<PostedEntry, LedgerError>>, LedgerError> {
     let mut tx = options.begin(conn).await?;
+
+    // Lock every account the batch will touch, once, in ascending id order
+    // (ADR-0007), before any entry runs. A batch holds each entry's account
+    // locks until it commits, and the per-entry locks a batch takes are not
+    // globally ordered, so two concurrent committers whose batches overlap could
+    // otherwise deadlock (40P01). Taking the whole set ascending up front means
+    // overlapping batches queue on the shared rows instead — the same ordering
+    // discipline a single posting already follows, extended to the batch.
+    let mut accounts: BTreeSet<AccountId> = BTreeSet::new();
+    for request in requests {
+        accounts.extend(request.draft.lines.iter().map(|l| l.account));
+    }
+    if !accounts.is_empty() {
+        let uuids: Vec<Uuid> = accounts.iter().map(|id| id.as_uuid()).collect();
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            "SELECT id FROM accounts WHERE id = ANY($1) ORDER BY id{}",
+            options.lock_clause()
+        )))
+        .bind(&uuids)
+        .execute(&mut *tx)
+        .await
+        .map_err(db)?;
+    }
+
     let mut results: Vec<Result<PostedEntry, LedgerError>> = Vec::with_capacity(requests.len());
     // Entries written this batch that still need their chain link, with the
     // index of their result, in request (sequence) order.

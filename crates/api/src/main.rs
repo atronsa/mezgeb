@@ -81,9 +81,11 @@ async fn run() -> Result<(), String> {
         signer: Some(Arc::new(signer)),
         ..PostOptions::default()
     };
-    // Group-commit batching (ADR-0022), on unless MEZGEB_BATCH_MAX < 2.
+    // Group-commit batching (ADR-0022), on only when MEZGEB_BATCH_MAX >= 2
+    // (off by default).
     let coordinator = (config.batch_max >= 2).then(|| {
         tracing::info!(
+            committers = config.batch_committers,
             max = config.batch_max,
             window_ms = config.batch_window.as_millis() as u64,
             "group-commit batching on"
@@ -92,6 +94,7 @@ async fn run() -> Result<(), String> {
             pool.clone(),
             options.clone(),
             mezgeb_api::batch::BatchPolicy {
+                committers: config.batch_committers,
                 max: config.batch_max,
                 window: config.batch_window,
             },
