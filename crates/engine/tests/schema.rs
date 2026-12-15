@@ -79,6 +79,27 @@ async fn post_lines(
     .bind(reverses.map(id))
     .execute(&mut *conn)
     .await?;
+    // The non-partitioned guards the engine writes in the same transaction:
+    // idempotency_records enforces INV-13 and reversal_claims INV-14, now that
+    // journal_entries itself cannot carry those unique keys (ADR-0024, 0022).
+    sqlx::query(
+        "INSERT INTO idempotency_records (client_id, idempotency_key, request_hash, entry_id)
+         VALUES ($1::uuid, $2, sha256($2::bytea), $3::uuid)",
+    )
+    .bind(CLIENT)
+    .bind(key)
+    .bind(id(entry))
+    .execute(&mut *conn)
+    .await?;
+    if let Some(reversed) = reverses {
+        sqlx::query(
+            "INSERT INTO reversal_claims (reverses_entry_id, entry_id) VALUES ($1::uuid, $2::uuid)",
+        )
+        .bind(id(reversed))
+        .bind(id(entry))
+        .execute(&mut *conn)
+        .await?;
+    }
     for (line_no, (account, side, amount)) in lines.iter().enumerate() {
         let (debit, credit) = if *side == "debit" {
             (*amount, 0)
