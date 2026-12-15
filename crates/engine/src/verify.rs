@@ -18,6 +18,9 @@ pub struct IntegrityReport {
     pub accounts_with_wrong_totals: i64,
     /// Currencies in which all debits differ from all credits (INV-2).
     pub unbalanced_currencies: i64,
+    /// Reversals not matched 1:1 by a reversal_claims row, or claims with no
+    /// matching reversal (INV-14, ADR-0024).
+    pub reversal_claim_mismatches: i64,
 }
 
 impl IntegrityReport {
@@ -60,10 +63,26 @@ pub async fn integrity_report(conn: &mut PgConnection) -> Result<IntegrityReport
     )
     .fetch_one(&mut *conn)
     .await?;
+    // INV-14, ADR-0024: every reversal is matched 1:1 by a reversal_claims row
+    // (the non-partitioned global guard), in both directions.
+    let reversal_claim_mismatches = sqlx::query_scalar(
+        "SELECT (SELECT count(*) FROM journal_entries e
+                  WHERE e.reverses_entry_id IS NOT NULL
+                    AND NOT EXISTS (SELECT 1 FROM reversal_claims c
+                                     WHERE c.reverses_entry_id = e.reverses_entry_id
+                                       AND c.entry_id = e.id))
+              + (SELECT count(*) FROM reversal_claims c
+                  WHERE NOT EXISTS (SELECT 1 FROM journal_entries e
+                                     WHERE e.id = c.entry_id
+                                       AND e.reverses_entry_id = c.reverses_entry_id))",
+    )
+    .fetch_one(&mut *conn)
+    .await?;
     Ok(IntegrityReport {
         entries_without_lines,
         unbalanced_entries,
         accounts_with_wrong_totals,
         unbalanced_currencies,
+        reversal_claim_mismatches,
     })
 }
