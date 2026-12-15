@@ -101,9 +101,10 @@ async fn post_lines(
         sqlx::query(
             "INSERT INTO journal_lines
                  (entry_id, line_no, account_id, side, amount, currency, debits_after,
-                  credits_after, entry_seq)
+                  credits_after, entry_seq, recorded_time)
              VALUES ($1::uuid, $2, $3::uuid, $4, $5, 'ETB', $6, $7,
-                     (SELECT sequence FROM journal_entries WHERE id = $1::uuid))",
+                     (SELECT sequence FROM journal_entries WHERE id = $1::uuid),
+                     (SELECT recorded_time FROM journal_entries WHERE id = $1::uuid))",
         )
         .bind(id(entry))
         .bind(line_no as i16)
@@ -440,8 +441,8 @@ async fn lines_reference_their_entry_and_account_currency() -> TestResult {
         format!(
             "INSERT INTO journal_lines
                  (entry_id, line_no, account_id, side, amount, currency, debits_after,
-                  credits_after, entry_seq)
-             VALUES ('{entry}', 9, '{}', 'debit', 1, '{currency}', 0, 0, 1)",
+                  credits_after, entry_seq, recorded_time)
+             VALUES ('{entry}', 9, '{}', 'debit', 1, '{currency}', 0, 0, 1, now())",
             id(1)
         )
     };

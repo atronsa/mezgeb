@@ -506,7 +506,7 @@ async fn post_body(
     // 5. Insert every line in one statement, each carrying the entry's
     //    sequence (step 3.02): denormalised here, where it is already known,
     //    so the account history and balance reads need no join to reach it.
-    insert_lines(conn, entry_id, sequence, &lines).await?;
+    insert_lines(conn, entry_id, sequence, recorded_micros, &lines).await?;
     options.fault_at(FaultPoint::AfterLines)?;
 
     let sequence = u64::try_from(sequence).map_err(storage)?;
@@ -638,19 +638,23 @@ async fn insert_lines(
     conn: &mut PgConnection,
     entry_id: EntryId,
     entry_seq: i64,
+    recorded_micros: i64,
     lines: &[PostedLine],
 ) -> Result<(), LedgerError> {
     let count = lines.len();
     let line_numbers: Vec<i16> = (0..count)
         .map(|n| i16::try_from(n).map_err(storage))
         .collect::<Result<_, _>>()?;
-    // `entry_seq` is the same for every line of the entry, so it is appended as
-    // a constant column rather than unnested from a per-line array.
+    // `entry_seq` and `recorded_time` are the same for every line of the entry,
+    // so they are appended as constant columns rather than unnested from per-line
+    // arrays. recorded_time (ADR-0024) carries the entry's month onto each line
+    // so lines partition aligned with their entry.
     sqlx::query(
         "INSERT INTO journal_lines
              (entry_id, line_no, account_id, side, amount, currency, debits_after,
-              credits_after, entry_seq)
-         SELECT *, $9::int8 FROM UNNEST($1::uuid[], $2::int2[], $3::uuid[], $4::text[], $5::int8[],
+              credits_after, entry_seq, recorded_time)
+         SELECT *, $9::int8, timestamptz 'epoch' + $10::bigint * interval '1 microsecond'
+           FROM UNNEST($1::uuid[], $2::int2[], $3::uuid[], $4::text[], $5::int8[],
                               $6::text[], $7::int8[], $8::int8[])",
     )
     .bind(vec![entry_id.as_uuid(); count])
@@ -687,6 +691,7 @@ async fn insert_lines(
             .collect::<Vec<_>>(),
     )
     .bind(entry_seq)
+    .bind(recorded_micros)
     .execute(&mut *conn)
     .await
     .map_err(db)?;
