@@ -2,6 +2,75 @@
 -- (non-partitioned) tables in their pre-0022 shape, so 0021's down (and the
 -- earlier downs) can act on them.
 
+-- Restore the TG_TABLE_NAME form of the two shared trigger functions (safe once
+-- the tables are plain again; see the up migration).
+CREATE OR REPLACE FUNCTION mezgeb_check_entry_balanced() RETURNS trigger
+LANGUAGE plpgsql AS $$
+DECLARE
+    checked_id UUID;
+    line_count INTEGER;
+    unbalanced RECORD;
+BEGIN
+    IF TG_TABLE_NAME = 'journal_entries' THEN
+        checked_id := NEW.id;
+    ELSE
+        checked_id := NEW.entry_id;
+    END IF;
+
+    SELECT count(*) INTO line_count FROM journal_lines WHERE entry_id = checked_id;
+    IF line_count < 2 THEN
+        RAISE EXCEPTION 'entry % has % line(s); at least 2 are required', checked_id, line_count
+            USING ERRCODE = 'MZ002';
+    END IF;
+
+    SELECT currency,
+           sum(amount) FILTER (WHERE side = 'debit')  AS debits,
+           sum(amount) FILTER (WHERE side = 'credit') AS credits
+      INTO unbalanced
+      FROM journal_lines
+     WHERE entry_id = checked_id
+     GROUP BY currency
+    HAVING coalesce(sum(amount) FILTER (WHERE side = 'debit'), 0)
+        <> coalesce(sum(amount) FILTER (WHERE side = 'credit'), 0)
+     LIMIT 1;
+    IF FOUND THEN
+        RAISE EXCEPTION 'entry % is unbalanced in %: debits %, credits %',
+            checked_id, unbalanced.currency,
+            coalesce(unbalanced.debits, 0), coalesce(unbalanced.credits, 0)
+            USING ERRCODE = 'MZ002';
+    END IF;
+    RETURN NULL;
+END
+$$;
+
+CREATE OR REPLACE FUNCTION mezgeb_check_period_open() RETURNS trigger
+LANGUAGE plpgsql AS $$
+DECLARE
+    checked_id    UUID;
+    period_status TEXT;
+BEGIN
+    IF TG_TABLE_NAME = 'journal_entries' THEN
+        checked_id := NEW.id;
+        SELECT status INTO period_status FROM periods WHERE id = NEW.period_id;
+    ELSE
+        checked_id := NEW.entry_id;
+        SELECT p.status INTO period_status
+          FROM journal_entries e JOIN periods p ON p.id = e.period_id
+         WHERE e.id = NEW.entry_id;
+        -- Entries from before periods existed have no period.
+        IF NOT FOUND THEN
+            RETURN NULL;
+        END IF;
+    END IF;
+    IF period_status IS DISTINCT FROM 'open' THEN
+        RAISE EXCEPTION 'entry % is in a period that is %, not open',
+            checked_id, coalesce(period_status, 'missing')
+            USING ERRCODE = 'MZ008';
+    END IF;
+    RETURN NULL;
+END
+$$;
+
 ALTER TABLE journal_lines DROP CONSTRAINT journal_lines_entry_id_fkey;
 
 -- ------------------------------------------------------------------ entries --
