@@ -7,7 +7,7 @@
 | Status | Proposed |
 | Date | 2026-12-12 |
 | Answers | Roadmap [3.03](../roadmap/phase-3-scale-and-integration/03-hot-accounts-and-contention.md) (§3 options 1 and 2); [ADR-0022](0022-group-commit-batching.md) (group commit, which this follows); [ADR-0012](0012-stored-running-balances.md) (INV-6 `balance_after`); INV-6, INV-8 |
-| Implemented in | 3.03, **gated**: not built until the reference-hardware T1 run names the account that binds (see Decision) |
+| Implemented in | 3.03, **gated**: not built until the reference-hardware T1 run names the account that binds (see Decision). Mechanics worked out ahead of the build in the [sharding design sketch](../perf/3.03-account-sharding-design.md). |
 
 ## Context
 
