@@ -9,6 +9,32 @@
 | Answers | Roadmap [3.04](../roadmap/phase-3-scale-and-integration/04-partitioning-and-archival.md) (§3, §4); [ADR-0008](0008-idempotency-in-posting-transaction.md) (idempotency in the posting tx); [ADR-0018](0018-tamper-evidence.md) (the hash chain); [ADR-0006](0006-uuidv7-identifiers.md); INV-9, INV-11, INV-12, INV-13, INV-14 |
 | Implemented in | 3.04, in increments (DDL + migration test, maintenance job, archival runbook) after this decision |
 
+> **Addendum (2026-12-15), found while implementing: incoming foreign keys, and
+> a registry instead of dropping them.** The inventory before the journal
+> conversion found **18** foreign keys referencing `journal_entries(id)`, not the
+> two this ADR named (`idempotency_records`, `entry_chain`): also `holds` (×2),
+> `refund_tallies`, `adjustment_requests`, the offline device/voucher/dispute
+> tables (0011–0013), the reconciliation tables (0014), `reversal_claims` (×2),
+> and the two self-references `reverses_entry_id` and `refunds_entry_id`. Every
+> one breaks when the primary key becomes `(id, recorded_time)`, because a foreign
+> key must reference a unique key that contains the partition key. Dropping all 18
+> and leaning on the verifier (this ADR's plan for the two it knew about) is too
+> much DB-enforced integrity to give up on a ledger. **Decision: add a small
+> non-partitioned registry `entry_ids (id UUID PRIMARY KEY)`, written in the
+> posting transaction before the entry, and re-point all external foreign keys at
+> `entry_ids(id)` instead of `journal_entries(id)`.** `journal_entries.id` itself
+> gets a foreign key into the registry (a partitioned table may reference a
+> non-partitioned one), so no entry can exist without its registry row. The one
+> parent/child key that stays on the partitioned tables is
+> `journal_lines (entry_id, recorded_time) → journal_entries (id, recorded_time)`,
+> since lines are co-partitioned with their entry. Net effect: **no referential
+> integrity is dropped** — it moves to the registry — which is strictly better
+> than the two-FK carve-out above, so the verifier's two compensating checks
+> (added in #207 for `reversal_claims`) become belt-and-braces rather than the
+> only guard. This enlarges the journal conversion (a new table, a posting-path
+> write, and re-pointing ~17 FKs across ten migrations), so it is its own
+> increment.
+
 ## Context
 
 `journal_entries`, `journal_lines` and `audit_events` grow without bound and can
