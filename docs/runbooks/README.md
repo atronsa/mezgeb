@@ -13,3 +13,4 @@ and the decision behind it.
 | [offline.md](offline.md) | Setting up offline payments: the issuer key, a client's tiers; freezing and revoking devices; checking escrow (step 2.11) |
 | [tamper-evidence.md](tamper-evidence.md) | After every close, to publish the checkpoint; daily, to verify the chains; on a finding (step 2.09) |
 | [reconciliation.md](reconciliation.md) | Daily, to import the bank statement and reconcile 1010, client caches and offline devices; resolving each kind of break (step 2.15) |
+| [maintain-partitions.md](maintain-partitions.md) | Monthly, to create the coming months' table partitions ahead of the calendar (step 3.04) |
