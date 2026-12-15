@@ -29,7 +29,7 @@ own, with constraints, triggers and role privileges.
 | `client_credentials` | Credential of a client | Its ID is the OAuth `client_id`; the actor, the roles, the Argon2id hash of the secret, when it was revoked. Only revoking it ever changes it |
 | `access_tokens` | Access token issued | The SHA-256 of the token, its credential, its scopes and when it expires; deleted once expired |
 | `entry_chain` | Entry, in the hash chain | Its position (commit order), the previous hash, its own hash, and the receipt: the key ID and the Ed25519 signature (migration 0010, step 2.09) |
-| `audit_events` | Audit event | When, the client and actor, the action (`METHOD /route` or a named action), the target, the request ID, the outcome, the details, and the chain's previous hash and own hash |
+| `audit_events` | Audit event | When, the client and actor, the action (`METHOD /route` or a named action), the target, the request ID, the outcome, the details, and the chain's previous hash and own hash. Range-partitioned by month on `at`, with the primary key extended to `(position, at)` (migration 0020, step 3.04, ADR-0024); the `mezgeb_ensure_*` helpers (migration 0019) create partitions ahead of the calendar |
 | `checkpoints` | Checkpoint at a period's close | Both chains' heads (position and hash), when, and the signature |
 | `signing_keys` | Public signing key | The key ID and the Ed25519 public key; retired keys stay |
 | `chain_heads` | Chain | Its last position and hash; one row each for `entries` and `audit`, the only rows that change |
