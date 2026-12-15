@@ -5,6 +5,7 @@
 //! mezgeb-cli close-period --next LABEL [--database-url URL]
 //! mezgeb-cli migrate [--database-url URL]
 //! mezgeb-cli ensure-partitions [--months N] [--database-url URL]
+//! mezgeb-cli archive-partition --month YYYY-MM [--restore] [--database-url URL]
 //! mezgeb-cli client create|list|disable|seed ... [--database-url URL]
 //! mezgeb-cli credential issue|list|revoke ... [--database-url URL]
 //! mezgeb-cli offline key|tier|device|check ... [--database-url URL]
@@ -26,6 +27,12 @@
 //! default). It is idempotent: run it on a schedule, monthly, so a partition
 //! always exists before the calendar reaches it (docs/runbooks/maintain-\
 //! partitions.md). Connect as `mezgeb_app`.
+//!
+//! `archive-partition --month YYYY-MM` detaches a past month's partition from
+//! every partitioned table, leaving the rows as standalone tables to export
+//! and move; `--restore` attaches them back. Nothing is deleted
+//! (docs/runbooks/archive-partitions.md). Connect as `mezgeb_owner` (it alters
+//! the partitioned tables).
 //!
 //! `client` and `credential` manage who may call the ledger: clients, their
 //! credentials and their roles ([`clients`], ADR-0017). Connect as
@@ -58,7 +65,8 @@ use std::process::ExitCode;
 use std::time::Duration;
 
 use mezgeb_engine::{
-    MIGRATOR, Scope, VerifyOptions, close_period, ensure_partitions_ahead, verify,
+    ArchiveMonth, MIGRATOR, Scope, VerifyOptions, archive_month, close_period,
+    ensure_partitions_ahead, restore_month, verify,
 };
 use sqlx::{Connection, PgConnection};
 
@@ -68,7 +76,8 @@ const USAGE: &str = "usage: mezgeb-cli verify [--full] [--settle-seconds N] [--n
                      mezgeb-cli close-period --next LABEL [--signing-key FILE | --no-checkpoint] \
                      [--database-url URL]\n       \
                      mezgeb-cli migrate [--database-url URL]\n       \
-                     mezgeb-cli ensure-partitions [--months N] [--database-url URL]";
+                     mezgeb-cli ensure-partitions [--months N] [--database-url URL]\n       \
+                     mezgeb-cli archive-partition --month YYYY-MM [--restore] [--database-url URL]";
 
 /// The parsed `verify` command.
 #[derive(Debug, PartialEq, Eq)]
@@ -103,6 +112,12 @@ enum Command {
     EnsurePartitions {
         /// Months of lead beyond the current month.
         months: i32,
+        url: Option<String>,
+    },
+    ArchivePartition {
+        month: ArchiveMonth,
+        /// Re-attach a previously archived month instead of detaching it.
+        restore: bool,
         url: Option<String>,
     },
     Client {
@@ -188,6 +203,28 @@ fn parse(args: &[String]) -> Result<Command, String> {
                 }
             }
             Ok(Command::EnsurePartitions { months, url })
+        }
+        Some("archive-partition") => {
+            let mut month = None;
+            let mut restore = false;
+            let mut url = None;
+            while let Some(arg) = args.next() {
+                match arg.as_str() {
+                    "--month" => {
+                        let text = args.next().ok_or("--month needs a YYYY-MM month")?;
+                        month = Some(ArchiveMonth::parse(text)?);
+                    }
+                    "--restore" => restore = true,
+                    "--database-url" => url = Some(database_url(&mut args)?),
+                    other => return Err(format!("unknown argument {other:?}\n{USAGE}")),
+                }
+            }
+            let month = month.ok_or(format!("archive-partition needs --month YYYY-MM\n{USAGE}"))?;
+            Ok(Command::ArchivePartition {
+                month,
+                restore,
+                url,
+            })
         }
         Some(group @ ("checkpoint" | "key")) => {
             let mut rest = Vec::new();
@@ -382,6 +419,26 @@ async fn run(command: Command) -> Result<bool, String> {
             print!("{report}");
             Ok(true)
         }
+        Command::ArchivePartition {
+            month,
+            restore,
+            url,
+        } => {
+            let mut conn = connect(url).await?;
+            let report = if restore {
+                restore_month(&mut conn, month).await
+            } else {
+                archive_month(&mut conn, month).await
+            }
+            .map_err(|e| {
+                format!(
+                    "could not {} partition: {e}",
+                    if restore { "restore" } else { "archive" }
+                )
+            })?;
+            print!("{report}");
+            Ok(true)
+        }
         Command::Chain { command, url } => match command {
             chain::ChainCommand::Generate { out } => {
                 print!("{}", chain::generate(&out)?);
@@ -571,6 +628,31 @@ mod tests {
     }
 
     #[test]
+    fn parses_archive_partition() {
+        assert_eq!(
+            parse(&args(&["archive-partition", "--month", "2025-06"])),
+            Ok(Command::ArchivePartition {
+                month: ArchiveMonth::new(2025, 6).unwrap(),
+                restore: false,
+                url: None
+            })
+        );
+        assert_eq!(
+            parse(&args(&[
+                "archive-partition",
+                "--month",
+                "2025-06",
+                "--restore"
+            ])),
+            Ok(Command::ArchivePartition {
+                month: ArchiveMonth::new(2025, 6).unwrap(),
+                restore: true,
+                url: None
+            })
+        );
+    }
+
+    #[test]
     fn refuses_bad_arguments() {
         assert!(parse(&args(&[])).is_err());
         assert!(parse(&args(&["import"])).is_err());
@@ -588,5 +670,8 @@ mod tests {
         assert!(parse(&args(&["ensure-partitions", "--months"])).is_err());
         assert!(parse(&args(&["ensure-partitions", "--months", "lots"])).is_err());
         assert!(parse(&args(&["ensure-partitions", "--months", "-1"])).is_err());
+        assert!(parse(&args(&["archive-partition"])).is_err());
+        assert!(parse(&args(&["archive-partition", "--month", "2025-13"])).is_err());
+        assert!(parse(&args(&["archive-partition", "--month", "june"])).is_err());
     }
 }
