@@ -628,11 +628,12 @@ mod tests {
     }
 
     #[test]
-    fn parses_archive_partition() {
+    fn parses_archive_partition() -> Result<(), String> {
+        let month = ArchiveMonth::new(2025, 6)?;
         assert_eq!(
             parse(&args(&["archive-partition", "--month", "2025-06"])),
             Ok(Command::ArchivePartition {
-                month: ArchiveMonth::new(2025, 6).unwrap(),
+                month,
                 restore: false,
                 url: None
             })
@@ -645,11 +646,12 @@ mod tests {
                 "--restore"
             ])),
             Ok(Command::ArchivePartition {
-                month: ArchiveMonth::new(2025, 6).unwrap(),
+                month,
                 restore: true,
                 url: None
             })
         );
+        Ok(())
     }
 
     #[test]

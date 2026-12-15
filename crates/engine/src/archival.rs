@@ -146,7 +146,7 @@ pub async fn archive_month(
     let mut tables = Vec::with_capacity(RESTORE_ORDER.len());
     for table in RESTORE_ORDER {
         let partition = month.partition(table);
-        let (rows, checksum) = table_checksum(&mut *tx, &partition).await?;
+        let (rows, checksum) = table_checksum(&mut tx, &partition).await?;
         tables.push(ArchivedTable {
             table: table.to_owned(),
             partition,
@@ -156,15 +156,15 @@ pub async fn archive_month(
     }
 
     // Detach the referencing side first, free its retained key, then the rest.
-    detach(&mut *tx, "journal_lines", &month.partition("journal_lines")).await?;
-    drop_entry_foreign_keys(&mut *tx, &month.partition("journal_lines")).await?;
+    detach(&mut tx, "journal_lines", &month.partition("journal_lines")).await?;
+    drop_entry_foreign_keys(&mut tx, &month.partition("journal_lines")).await?;
     detach(
-        &mut *tx,
+        &mut tx,
         "journal_entries",
         &month.partition("journal_entries"),
     )
     .await?;
-    detach(&mut *tx, "audit_events", &month.partition("audit_events")).await?;
+    detach(&mut tx, "audit_events", &month.partition("audit_events")).await?;
 
     tx.commit().await.map_err(db)?;
     Ok(ArchiveReport {
@@ -199,12 +199,12 @@ pub async fn restore_month(
     let mut tx = conn.begin().await.map_err(db)?;
     // Entries before lines, so the composite foreign key validates on attach.
     for table in RESTORE_ORDER {
-        attach(&mut *tx, table, &month.partition(table), &lo, &hi).await?;
+        attach(&mut tx, table, &month.partition(table), &lo, &hi).await?;
     }
     let mut tables = Vec::with_capacity(RESTORE_ORDER.len());
     for table in RESTORE_ORDER {
         let partition = month.partition(table);
-        let (rows, checksum) = table_checksum(&mut *tx, &partition).await?;
+        let (rows, checksum) = table_checksum(&mut tx, &partition).await?;
         tables.push(ArchivedTable {
             table: table.to_owned(),
             partition,

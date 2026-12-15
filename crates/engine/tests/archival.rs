@@ -94,7 +94,7 @@ async fn a_month_archives_and_restores_unchanged() -> TestResult {
     seed_past_month(&mut owner, "2025-06-15").await?;
     assert_eq!(parent_sees(&mut owner).await?, (1, 2), "seeded");
 
-    let month = ArchiveMonth::new(2025, 6).unwrap();
+    let month = ArchiveMonth::new(2025, 6)?;
     let archived = archive_month(&mut owner, month).await?;
     assert_eq!(archived.month, "2025-06");
     assert_eq!(
@@ -144,9 +144,11 @@ async fn the_current_month_cannot_be_archived() -> TestResult {
     )
     .fetch_one(&mut owner)
     .await?;
-    let month = ArchiveMonth::new(now.get::<i32, _>("y"), now.get::<i32, _>("m") as u32).unwrap();
+    let month = ArchiveMonth::new(now.get::<i32, _>("y"), now.get::<i32, _>("m") as u32)?;
 
-    let error = archive_month(&mut owner, month).await.unwrap_err();
+    let Err(error) = archive_month(&mut owner, month).await else {
+        return Err("archiving the current month should have been refused".into());
+    };
     assert!(
         error.to_string().contains("before the current one"),
         "unexpected error: {error}"
