@@ -432,6 +432,21 @@ async fn post_body(
     let sequence: i64 = inserted.try_get("sequence").map_err(db)?;
     let recorded_micros: i64 = inserted.try_get("recorded_micros").map_err(db)?;
 
+    // INV-14, ADR-0024: claim the reversal in a non-partitioned table, so the
+    // once-only guarantee survives monthly partitioning (which demotes
+    // journal_entries.reverses_entry_id UNIQUE to per-partition). While that
+    // constraint is still global the entry insert above already rejects a
+    // duplicate, so this claim conflicts only once the inline guard is
+    // per-partition; it is landed now so the demotion loses nothing.
+    if let Some(original) = reverses {
+        sqlx::query("INSERT INTO reversal_claims (reverses_entry_id, entry_id) VALUES ($1, $2)")
+            .bind(original.as_uuid())
+            .bind(entry_id.as_uuid())
+            .execute(&mut *conn)
+            .await
+            .map_err(|e| reversal_claim_error(e, original))?;
+    }
+
     // 4. Apply the entry's net effect to each account: one update per
     //    account, in ascending ID order. Updating line by line would fail
     //    for an entry that debits and credits the same account: the CHECK
@@ -691,6 +706,15 @@ pub(crate) async fn entry_exists(
 
 /// Maps a failed entry insert. Two concurrent reversals of one entry both
 /// pass the checks before inserting; the UNIQUE constraint stops the second.
+fn reversal_claim_error(error: sqlx::Error, original: EntryId) -> LedgerError {
+    match constraint_violation(&error) {
+        Some((code, constraint)) if code == "23505" && constraint == "reversal_claims_pkey" => {
+            LedgerError::AlreadyReversed(original)
+        }
+        _ => db(error),
+    }
+}
+
 fn entry_insert_error(error: sqlx::Error, id: EntryId, reverses: Option<EntryId>) -> LedgerError {
     match (constraint_violation(&error), reverses) {
         (Some((code, constraint)), Some(original))
