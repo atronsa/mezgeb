@@ -21,6 +21,10 @@ pub struct IntegrityReport {
     /// Reversals not matched 1:1 by a reversal_claims row, or claims with no
     /// matching reversal (INV-14, ADR-0024).
     pub reversal_claim_mismatches: i64,
+    /// Idempotency records whose entry disagrees on client or key (INV-13): the
+    /// composite foreign key that enforced this moved to the entry_ids registry
+    /// as a simple key, so the agreement is re-checked here (ADR-0024 addendum).
+    pub idempotency_entry_mismatches: i64,
 }
 
 impl IntegrityReport {
@@ -78,11 +82,21 @@ pub async fn integrity_report(conn: &mut PgConnection) -> Result<IntegrityReport
     )
     .fetch_one(&mut *conn)
     .await?;
+    // INV-13, ADR-0024 addendum: a record and its entry agree on client and key.
+    let idempotency_entry_mismatches = sqlx::query_scalar(
+        "SELECT count(*) FROM idempotency_records r
+           JOIN journal_entries e ON e.id = r.entry_id
+          WHERE e.client_id <> r.client_id
+             OR e.idempotency_key <> r.idempotency_key",
+    )
+    .fetch_one(&mut *conn)
+    .await?;
     Ok(IntegrityReport {
         entries_without_lines,
         unbalanced_entries,
         accounts_with_wrong_totals,
         unbalanced_currencies,
         reversal_claim_mismatches,
+        idempotency_entry_mismatches,
     })
 }
