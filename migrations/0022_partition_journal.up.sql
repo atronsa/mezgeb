@@ -20,6 +20,81 @@
 --   (id, client, idem_key)-> backed the dropped composite FK; no longer needed
 -- Plain (non-unique) indexes replace them where reads need one.
 
+-- Two trigger functions are shared by journal_entries and journal_lines and
+-- branched on TG_TABLE_NAME = 'journal_entries' to tell an entry row (uses
+-- NEW.id) from a line row (uses NEW.entry_id). On a partitioned table a row
+-- trigger defined on the parent fires with TG_TABLE_NAME set to the *partition*
+-- (e.g. journal_entries_202612), so that test never matches and an entry row
+-- wrongly takes the line path -- "record new has no field entry_id". Discriminate
+-- on the row's own shape instead (a line row has an entry_id field, an entry row
+-- does not), which is correct whether or not the tables are partitioned.
+CREATE OR REPLACE FUNCTION mezgeb_check_entry_balanced() RETURNS trigger
+LANGUAGE plpgsql AS $$
+DECLARE
+    checked_id UUID;
+    line_count INTEGER;
+    unbalanced RECORD;
+BEGIN
+    IF to_jsonb(NEW) ? 'entry_id' THEN
+        checked_id := NEW.entry_id;
+    ELSE
+        checked_id := NEW.id;
+    END IF;
+
+    SELECT count(*) INTO line_count FROM journal_lines WHERE entry_id = checked_id;
+    IF line_count < 2 THEN
+        RAISE EXCEPTION 'entry % has % line(s); at least 2 are required', checked_id, line_count
+            USING ERRCODE = 'MZ002';
+    END IF;
+
+    SELECT currency,
+           sum(amount) FILTER (WHERE side = 'debit')  AS debits,
+           sum(amount) FILTER (WHERE side = 'credit') AS credits
+      INTO unbalanced
+      FROM journal_lines
+     WHERE entry_id = checked_id
+     GROUP BY currency
+    HAVING coalesce(sum(amount) FILTER (WHERE side = 'debit'), 0)
+        <> coalesce(sum(amount) FILTER (WHERE side = 'credit'), 0)
+     LIMIT 1;
+    IF FOUND THEN
+        RAISE EXCEPTION 'entry % is unbalanced in %: debits %, credits %',
+            checked_id, unbalanced.currency,
+            coalesce(unbalanced.debits, 0), coalesce(unbalanced.credits, 0)
+            USING ERRCODE = 'MZ002';
+    END IF;
+    RETURN NULL;
+END
+$$;
+
+CREATE OR REPLACE FUNCTION mezgeb_check_period_open() RETURNS trigger
+LANGUAGE plpgsql AS $$
+DECLARE
+    checked_id    UUID;
+    period_status TEXT;
+BEGIN
+    IF to_jsonb(NEW) ? 'entry_id' THEN
+        checked_id := NEW.entry_id;
+        SELECT p.status INTO period_status
+          FROM journal_entries e JOIN periods p ON p.id = e.period_id
+         WHERE e.id = NEW.entry_id;
+        -- Entries from before periods existed have no period.
+        IF NOT FOUND THEN
+            RETURN NULL;
+        END IF;
+    ELSE
+        checked_id := NEW.id;
+        SELECT status INTO period_status FROM periods WHERE id = NEW.period_id;
+    END IF;
+    IF period_status IS DISTINCT FROM 'open' THEN
+        RAISE EXCEPTION 'entry % is in a period that is %, not open',
+            checked_id, coalesce(period_status, 'missing')
+            USING ERRCODE = 'MZ008';
+    END IF;
+    RETURN NULL;
+END
+$$;
+
 -- Detach the child so the parent can be rebuilt.
 ALTER TABLE journal_lines DROP CONSTRAINT journal_lines_entry_id_fkey;
 
