@@ -524,8 +524,15 @@ async fn migrations_go_up_down_and_up() -> TestResult {
         return Ok(());
     };
     let mut owner = db.owner().await?;
-    let tables = "SELECT count(*) FROM information_schema.tables
-                   WHERE table_schema = 'public' AND table_name <> '_sqlx_migrations'";
+    // Ordinary tables and partitioned parents, but not partition children
+    // (relispartition): a partitioned table counts once, however many monthly
+    // partitions it has (step 3.04).
+    let tables = "SELECT count(*) FROM pg_class c
+                    JOIN pg_namespace n ON n.oid = c.relnamespace
+                   WHERE n.nspname = 'public'
+                     AND c.relkind IN ('r', 'p')
+                     AND NOT c.relispartition
+                     AND c.relname <> '_sqlx_migrations'";
     assert_eq!(
         sqlx::query_scalar::<_, i64>(tables)
             .fetch_one(&mut owner)
