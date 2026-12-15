@@ -708,9 +708,7 @@ pub(crate) async fn entry_exists(
 /// pass the checks before inserting; the UNIQUE constraint stops the second.
 fn reversal_claim_error(error: sqlx::Error, original: EntryId) -> LedgerError {
     match constraint_violation(&error) {
-        Some((code, constraint))
-            if code == "23505" && constraint == "reversal_claims_pkey" =>
-        {
+        Some((code, constraint)) if code == "23505" && constraint == "reversal_claims_pkey" => {
             LedgerError::AlreadyReversed(original)
         }
         _ => db(error),
