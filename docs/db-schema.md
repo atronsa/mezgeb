@@ -14,7 +14,7 @@ own, with constraints, triggers and role privileges.
 | `currencies` | ISO 4217 currency | The same 11 currencies as `crates/core/src/currency.rs`, with their exponent |
 | `accounts` | Account | Chart code and sub-account, type, currency, status, `allow_negative`, running totals (`debits_total`, `credits_total`), `version` |
 | `journal_entries` | Posted entry | `sequence` (posting order), client ID and idempotency key, `reverses_entry_id`, metadata, `event_time`, `recorded_time` |
-| `journal_lines` | Line of an entry | Account, side, amount, currency, and the account's totals right after the line (`debits_after`, `credits_after`) |
+| `journal_lines` | Line of an entry | Account, side, amount, currency, the account's totals right after the line (`debits_after`, `credits_after`), the entry's `sequence` (denormalised, migration 0015) and `recorded_time` (denormalised for monthly partitioning, migration 0018, ADR-0024) |
 | `idempotency_records` | Successfully posted request | Client, idempotency key, SHA-256 fingerprint of the request, the entry it created (migration 0002, step 1.11) |
 | `reversal_claims` | Reversal posted | The reversed entry (`reverses_entry_id`, primary key) and the reversal that reversed it (`entry_id`); the non-partitioned global guard for INV-14, claimed in the posting transaction (migration 0017, step 3.04, ADR-0024) |
 | `reason_codes` | Reason a correction may give | Code, the kind of entry it is for (reversal or adjustment), description; the same list as `REASON_CODES` in `crates/core` (migration 0003, step 1.12) |
