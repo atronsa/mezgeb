@@ -55,6 +55,14 @@
 //! each) into it with the triggers suspended, then validates and `ANALYZE`s.
 //! See `load.rs`.
 //!
+//! **`--rehearse`** instead rehearses the partitioning migration (step 3.04):
+//! it builds the *unpartitioned* schema (migrations through 0018), bulk-loads
+//! `--entries` synthetic entries spread across `--rehearse-months` past months,
+//! then applies the partitioning migrations (0019..0022) and times them, and
+//! runs a full verification. It does this twice; the step is accepted when both
+//! verifications are clean and identical, and the durations are recorded. See
+//! `rehearse.rs`.
+//!
 //! The URL is a superuser's, used to create and drop the databases. The
 //! roles from `db/init` must exist, with passwords equal to their names.
 
@@ -79,6 +87,7 @@ mod coordinator;
 mod load;
 mod realistic;
 mod recon;
+mod rehearse;
 mod soak;
 mod workload;
 
@@ -209,6 +218,15 @@ pub(crate) struct Config {
     pub(crate) load_entries: u64,
     /// Load: the persistent database to (re)create and fill.
     pub(crate) load_db: String,
+    /// Rehearse the partitioning migration (step 3.04): load `--entries` into the
+    /// *unpartitioned* schema, then apply 0019..0022 timed and verify, twice.
+    /// See `rehearse.rs`.
+    pub(crate) rehearse: bool,
+    /// Rehearse: the persistent database to (re)create for each run.
+    pub(crate) rehearse_db: String,
+    /// Rehearse: spread the entries across this many past months, so the
+    /// migration builds and fills that many partitions.
+    pub(crate) rehearse_months: u64,
     /// Group-commit before/after micro-benchmark (step 3.03, ADR-0022): the
     /// batch size for the batched phase. 0 means do not run it. See `batch.rs`.
     pub(crate) batch: usize,
@@ -254,6 +272,9 @@ fn parse(args: &[String]) -> Result<Config> {
         load: false,
         load_entries: 1_000_000,
         load_db: "mezgeb_load".to_owned(),
+        rehearse: false,
+        rehearse_db: "mezgeb_rehearsal".to_owned(),
+        rehearse_months: 12,
         batch: 0,
         coordinator: 0,
         window_ms: 2,
@@ -271,6 +292,10 @@ fn parse(args: &[String]) -> Result<Config> {
         }
         if flag == "--load" {
             config.load = true;
+            continue;
+        }
+        if flag == "--rehearse" {
+            config.rehearse = true;
             continue;
         }
         let value = args.next().ok_or(format!("{flag} needs a value"))?;
@@ -296,6 +321,8 @@ fn parse(args: &[String]) -> Result<Config> {
             "--metrics-out" => config.metrics_out = Some(value.clone()),
             "--entries" => config.load_entries = value.parse()?,
             "--load-db" => config.load_db = value.clone(),
+            "--rehearse-db" => config.rehearse_db = value.clone(),
+            "--rehearse-months" => config.rehearse_months = value.parse()?,
             "--batch" => config.batch = value.parse()?,
             "--coordinator" => config.coordinator = value.parse()?,
             "--window-ms" => config.window_ms = value.parse()?,
@@ -341,6 +368,17 @@ fn parse(args: &[String]) -> Result<Config> {
         }
         if config.load_db.is_empty() {
             return Err("--load-db must not be empty".into());
+        }
+    }
+    if config.rehearse {
+        if config.load_entries == 0 {
+            return Err("--entries must be at least 1".into());
+        }
+        if config.rehearse_db.is_empty() {
+            return Err("--rehearse-db must not be empty".into());
+        }
+        if config.rehearse_months == 0 {
+            return Err("--rehearse-months must be at least 1".into());
         }
     }
     if config.batch == 1 {
@@ -801,6 +839,9 @@ async fn run(config: Config) -> Result<bool> {
     }
     if config.load {
         return load::run(config).await;
+    }
+    if config.rehearse {
+        return rehearse::run(config).await;
     }
     if config.batch > 0 {
         return batch::run(config).await;
