@@ -9,12 +9,13 @@ use std::collections::BTreeMap;
 use std::time::Duration;
 
 use mezgeb_core::{
-    AccountId, Chart, ClientId, Currency, EntryDraft, EntryId, Ledger, LedgerError, Money,
-    Timestamp,
+    AccountId, AccountType, Chart, ClientId, Currency, EntryDraft, EntryId, Ledger, LedgerError,
+    Money, Timestamp,
 };
 use mezgeb_engine::{
-    AsOf, PeriodFinding, PeriodStatus, PgStore, PostOptions, all_periods, begin_close,
-    close_period, current_period, finish_close, general_ledger, period_snapshots, trial_balance,
+    AsOf, PeriodFinding, PeriodStatus, PgStore, PostOptions, all_periods, balance_sheet,
+    begin_close, close_period, current_period, finish_close, general_ledger, income_statement,
+    period_snapshots, trial_balance,
 };
 use sqlx::{PgConnection, Row};
 use support::{Server, TestDb, TestResult, exec, uuid7};
@@ -597,6 +598,138 @@ async fn thirty_days_of_snapshots_match_the_full_recomputation() -> TestResult {
         .fetch_one(&mut conn)
         .await?;
     assert_eq!(closed, 30);
+    drop(conn);
+    drop(store);
+    db.drop().await?;
+    Ok(())
+}
+
+/// The ETB component of a per-currency total.
+fn etb_of(totals: &BTreeMap<Currency, i64>) -> i64 {
+    totals.get(&Currency::ETB).copied().unwrap_or(0)
+}
+
+/// The balance sheet balances in every currency, and its net-income fold
+/// equals the revenue-minus-expense of the trial balance it classifies
+/// (step 3.05, ADR-0025).
+#[tokio::test]
+async fn balance_sheet_balances_and_reconciles_to_the_trial_balance() -> TestResult {
+    let Some(server) = Server::from_env()? else {
+        return Ok(());
+    };
+    let (db, mut store) = setup(&server, 5).await?;
+    let mut rng = SplitMix(7);
+    for n in 0..40 {
+        store
+            .post(entry(3_000 + n)?, random_draft(&mut rng)?)
+            .await?;
+    }
+    let mut conn = db.app().await?;
+    let closed = close_period(&mut conn, "day-2").await?.period;
+    for n in 0..40 {
+        store
+            .post(entry(4_000 + n)?, random_draft(&mut rng)?)
+            .await?;
+    }
+
+    for as_of in [AsOf::Now, AsOf::Period(closed.id)] {
+        let tb = trial_balance(&mut conn, as_of).await?;
+        let bs = balance_sheet(&mut conn, as_of).await?;
+        assert!(bs.is_balanced(), "{as_of:?}: {:?}", bs.assets_total());
+
+        // Assets = liabilities + equity + net income, in ETB.
+        let mut other = etb_of(&bs.liabilities_total());
+        other += etb_of(&bs.equity_total());
+        assert_eq!(etb_of(&bs.assets_total()), other, "{as_of:?}");
+
+        // Net income folded in equals revenue minus expenses from the same
+        // trial balance, to the santim.
+        let type_total = |want: AccountType| -> i64 {
+            tb.rows
+                .iter()
+                .filter(|r| r.account_type == want)
+                .map(|r| r.balance())
+                .sum()
+        };
+        let expected = type_total(AccountType::Revenue) - type_total(AccountType::Expense);
+        assert_eq!(etb_of(&bs.net_income), expected, "{as_of:?}");
+
+        // Each classified section sums to its account type in the trial balance.
+        let section = |lines: &[mezgeb_engine::BalanceSheetLine]| -> i64 {
+            lines.iter().map(|l| l.amount).sum()
+        };
+        assert_eq!(
+            section(&bs.assets),
+            type_total(AccountType::Asset),
+            "{as_of:?}"
+        );
+        assert_eq!(
+            section(&bs.liabilities),
+            type_total(AccountType::Liability),
+            "{as_of:?}"
+        );
+    }
+    drop(conn);
+    drop(store);
+    db.drop().await?;
+    Ok(())
+}
+
+/// The income statement is the difference of two trial balances: windows add
+/// up, and the inception-to-X result equals the balance sheet's net income at
+/// X (step 3.05, ADR-0025).
+#[tokio::test]
+async fn income_statement_adds_across_windows_and_matches_the_balance_sheet() -> TestResult {
+    let Some(server) = Server::from_env()? else {
+        return Ok(());
+    };
+    let (db, mut store) = setup(&server, 5).await?;
+    let mut rng = SplitMix(13);
+    let mut conn = db.app().await?;
+    for n in 0..25 {
+        store
+            .post(entry(5_000 + n)?, random_draft(&mut rng)?)
+            .await?;
+    }
+    let first = close_period(&mut conn, "day-2").await?.period;
+    for n in 0..25 {
+        store
+            .post(entry(6_000 + n)?, random_draft(&mut rng)?)
+            .await?;
+    }
+    let second = close_period(&mut conn, "day-3").await?.period;
+    for n in 0..25 {
+        store
+            .post(entry(7_000 + n)?, random_draft(&mut rng)?)
+            .await?;
+    }
+
+    let inception = AsOf::Time(Timestamp::from_micros(0));
+    let full = income_statement(&mut conn, inception, AsOf::Now).await?;
+    let to_first = income_statement(&mut conn, inception, AsOf::Period(first.id)).await?;
+    let first_to_second =
+        income_statement(&mut conn, AsOf::Period(first.id), AsOf::Period(second.id)).await?;
+    let second_to_now = income_statement(&mut conn, AsOf::Period(second.id), AsOf::Now).await?;
+
+    // The three windows partition inception→now: their net incomes add up.
+    let parts = etb_of(&to_first.net_income())
+        + etb_of(&first_to_second.net_income())
+        + etb_of(&second_to_now.net_income());
+    assert_eq!(etb_of(&full.net_income()), parts);
+
+    // Inception→X net income equals the balance sheet's net income at X.
+    for period in [first, second] {
+        let window = income_statement(&mut conn, inception, AsOf::Period(period.id)).await?;
+        let bs = balance_sheet(&mut conn, AsOf::Period(period.id)).await?;
+        assert_eq!(window.net_income(), bs.net_income, "period {}", period.id);
+    }
+    let now = income_statement(&mut conn, inception, AsOf::Now).await?;
+    let bs_now = balance_sheet(&mut conn, AsOf::Now).await?;
+    assert_eq!(now.net_income(), bs_now.net_income);
+
+    // The harness only moves revenue (fees), never expenses.
+    assert!(full.expenses.is_empty());
+    assert!(etb_of(&full.revenue_total()) > 0);
     drop(conn);
     drop(store);
     db.drop().await?;
