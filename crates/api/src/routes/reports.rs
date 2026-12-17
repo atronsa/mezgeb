@@ -26,6 +26,7 @@ pub(super) fn router() -> Router<AppState> {
         .route("/v1/reports/balance-sheet", get(balance_sheet))
         .route("/v1/reports/income-statement", get(income_statement))
         .route("/v1/reports/fee-revenue", get(fee_revenue))
+        .route("/v1/reports/offline-exposure", get(offline_exposure))
         .route("/v1/reports/ageing", get(ageing))
 }
 
@@ -320,6 +321,34 @@ async fn fee_revenue(
             "rows": rows,
             "by_channel": by_channel,
             "totals": totals_json(&report.total()),
+        }),
+    ))
+}
+
+/// `{count, amount}` for a set of pending items.
+fn pending_json(pending: &mezgeb_engine::Pending) -> Value {
+    json!({
+        "count": pending.count,
+        "amount": totals_json(&pending.amount),
+    })
+}
+
+async fn offline_exposure(
+    State(state): State<AppState>,
+    Auth(_caller, _): Auth<ReportsRead>,
+) -> ApiResult {
+    let mut conn = connection(&state).await?;
+    let exposure = mezgeb_engine::offline_exposure(&mut conn).await?;
+    Ok(json_response(
+        StatusCode::OK,
+        json!({
+            "as_of": format_time(exposure.as_of),
+            "escrow_held": totals_json(&exposure.escrow_held),
+            "live_vouchers": exposure.live_vouchers,
+            "awaiting_sync": pending_json(&exposure.awaiting_sync),
+            "unrecovered_losses": totals_json(&exposure.unrecovered_losses),
+            "unpaid_shortfalls": pending_json(&exposure.unpaid_shortfalls),
+            "open_disputes": exposure.open_disputes,
         }),
     ))
 }
