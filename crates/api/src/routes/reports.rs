@@ -7,7 +7,7 @@ use axum::extract::State;
 use axum::http::StatusCode;
 use axum::routing::get;
 use mezgeb_core::{Currency, Money, Timestamp};
-use mezgeb_engine::{AsOf, BalanceSheetLine, IncomeStatementLine};
+use mezgeb_engine::{AsOf, BalanceSheetLine, FeeWindow, IncomeStatementLine};
 use mezgeb_ops::AGED_ACCOUNTS;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -25,6 +25,7 @@ pub(super) fn router() -> Router<AppState> {
         .route("/v1/reports/trial-balance", get(trial_balance))
         .route("/v1/reports/balance-sheet", get(balance_sheet))
         .route("/v1/reports/income-statement", get(income_statement))
+        .route("/v1/reports/fee-revenue", get(fee_revenue))
         .route("/v1/reports/ageing", get(ageing))
 }
 
@@ -234,6 +235,91 @@ async fn income_statement(
                 "expenses": totals_json(&is.expense_total()),
                 "net_income": totals_json(&is.net_income()),
             },
+        }),
+    ))
+}
+
+/// `{period_id, from, to}` describing which fees a report covers.
+fn fee_window_json(window: FeeWindow) -> Value {
+    match window {
+        FeeWindow::AllTime => {
+            json!({"period_id": Value::Null, "from": Value::Null, "to": Value::Null})
+        }
+        FeeWindow::Period(p) => json!({"period_id": p, "from": Value::Null, "to": Value::Null}),
+        FeeWindow::Between { from, to } => json!({
+            "period_id": Value::Null,
+            "from": format_time(from),
+            "to": format_time(to),
+        }),
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct FeeRevenueQuery {
+    period_id: Option<i64>,
+    from: Option<String>,
+    to: Option<String>,
+}
+
+async fn fee_revenue(
+    State(state): State<AppState>,
+    Auth(_caller, _): Auth<ReportsRead>,
+    QueryParams(query): QueryParams<FeeRevenueQuery>,
+) -> ApiResult {
+    let window = match (query.period_id, &query.from, &query.to) {
+        (Some(period), None, None) => FeeWindow::Period(period),
+        (Some(_), _, _) => {
+            return Err(ApiError::invalid(
+                "/query",
+                "give period_id, or from/to, not both",
+            ));
+        }
+        (None, None, None) => FeeWindow::AllTime,
+        (None, from, to) => FeeWindow::Between {
+            from: from
+                .as_ref()
+                .map(|t| parse_time(t, "/query/from"))
+                .transpose()?
+                .unwrap_or(Timestamp::from_micros(0)),
+            to: to
+                .as_ref()
+                .map(|t| parse_time(t, "/query/to"))
+                .transpose()?
+                .unwrap_or_else(now),
+        },
+    };
+    let mut conn = connection(&state).await?;
+    let report = mezgeb_engine::fee_revenue(&mut conn, window).await?;
+    let rows: Vec<Value> = report
+        .rows
+        .iter()
+        .map(|r| {
+            json!({
+                "account": r.account.to_string(),
+                "reference": r.reference,
+                "channel": r.channel.clone(),
+                "net": MoneyJson::from(Money::from_minor(r.net, r.currency)),
+            })
+        })
+        .collect();
+    let by_channel: Vec<Value> = report
+        .by_channel()
+        .iter()
+        .map(|(channel, amounts)| {
+            json!({
+                "channel": channel.clone(),
+                "amounts": totals_json(amounts),
+            })
+        })
+        .collect();
+    Ok(json_response(
+        StatusCode::OK,
+        json!({
+            "window": fee_window_json(window),
+            "rows": rows,
+            "by_channel": by_channel,
+            "totals": totals_json(&report.total()),
         }),
     ))
 }

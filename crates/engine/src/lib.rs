@@ -15,6 +15,7 @@ mod clients;
 mod close;
 mod concurrency;
 mod entries;
+mod fee_revenue;
 mod holds;
 mod offline;
 mod offline_lifecycle;
@@ -51,6 +52,7 @@ pub use close::{
 };
 pub use concurrency::{FaultPoint, Isolation, PostOptions, RetryStats};
 pub use entries::{EntryRecord, entry_record, entry_record_by_key};
+pub use fee_revenue::{FeeRevenue, FeeRevenueRow, FeeWindow, fee_revenue};
 pub use holds::{
     CaptureHold, HoldRequest, PlaceHold, all_holds, capture_hold, expire_due_holds, expire_hold,
     get_hold, hold_of, place_hold, release_hold,
