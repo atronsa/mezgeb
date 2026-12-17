@@ -11,6 +11,7 @@
 mod accounts;
 mod adjustments;
 mod ageing;
+pub mod archival;
 mod clients;
 mod close;
 mod concurrency;
@@ -43,6 +44,7 @@ pub use adjustments::{
     get_adjustment, reject_adjustment, request_adjustment,
 };
 pub use ageing::{OpenItem, ageing};
+pub use archival::{ArchiveMonth, ArchiveReport, ArchivedTable, archive_month, restore_month};
 pub use clients::{
     Client, ClientError, Credential, EXCLUSIVE_ROLES, ROLES, TokenOwner, add_credential,
     check_roles, client_by_name, create_client, credential_for_login, disable_client,
