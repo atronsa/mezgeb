@@ -56,6 +56,19 @@ pub async fn trial_balance_and_ageing(api: &Api, period: i64) -> Result<(), BoxE
         sheet.body["net_income"]
     );
 
+    // Fee revenue by channel: over all time, and restricted to a period.
+    let fees = expect!(api.get("/v1/reports/fee-revenue", OPERATOR).await?, 200);
+    assert!(fees.body["by_channel"].is_array());
+    assert!(fees.body["totals"].is_array());
+    expect!(
+        api.get(
+            &format!("/v1/reports/fee-revenue?period_id={period}"),
+            OPERATOR
+        )
+        .await?,
+        200
+    );
+
     expect!(api.get("/v1/reports/ageing", OPERATOR).await?, 200);
     expect!(
         api.get("/v1/reports/ageing?code=2060&code=9030", OPERATOR)

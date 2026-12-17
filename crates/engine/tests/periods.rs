@@ -13,9 +13,9 @@ use mezgeb_core::{
     Money, Timestamp,
 };
 use mezgeb_engine::{
-    AsOf, PeriodFinding, PeriodStatus, PgStore, PostOptions, all_periods, balance_sheet,
-    begin_close, close_period, current_period, finish_close, general_ledger, income_statement,
-    period_snapshots, trial_balance,
+    AsOf, FeeWindow, PeriodFinding, PeriodStatus, PgStore, PostOptions, all_periods, balance_sheet,
+    begin_close, close_period, current_period, fee_revenue, finish_close, general_ledger,
+    income_statement, period_snapshots, trial_balance,
 };
 use sqlx::{PgConnection, Row};
 use support::{Server, TestDb, TestResult, exec, uuid7};
@@ -730,6 +730,96 @@ async fn income_statement_adds_across_windows_and_matches_the_balance_sheet() ->
     // The harness only moves revenue (fees), never expenses.
     assert!(full.expenses.is_empty());
     assert!(etb_of(&full.revenue_total()) > 0);
+    drop(conn);
+    drop(store);
+    db.drop().await?;
+    Ok(())
+}
+
+/// Fee revenue, split by the payment channel in each entry's metadata, adds
+/// up per channel to what was posted, sums to the income statement's revenue,
+/// and a closed period restricts it to that period's entries (step 3.05,
+/// ADR-0014, ADR-0025).
+#[tokio::test]
+async fn fee_revenue_splits_by_channel_and_reconciles_to_revenue() -> TestResult {
+    let Some(server) = Server::from_env()? else {
+        return Ok(());
+    };
+    let (db, mut store) = setup(&server, 5).await?;
+    let mut conn = db.app().await?;
+
+    // Merchant-payment-shaped entries: wallet pays the merchant, a fee is
+    // credited to 4010, and the channel used rides along in the metadata.
+    let pay = |channel: &str, fee: i64| {
+        let mut draft = EntryDraft::default()
+            .debit(wallet(0).expect("wallet"), etb(10_000))
+            .credit(account(MERCHANT).expect("merchant"), etb(10_000 - fee))
+            .credit(account(FEES).expect("fees"), etb(fee));
+        draft.metadata.insert("channel".into(), channel.to_owned());
+        draft
+    };
+    let posted = [
+        ("qr", 100),
+        ("card_tap", 200),
+        ("qr", 300),
+        ("phone_tap", 400),
+    ];
+    let mut expected: BTreeMap<String, i64> = BTreeMap::new();
+    for (i, (channel, fee)) in posted.iter().enumerate() {
+        store
+            .post(entry(8_000 + i as u64)?, pay(channel, *fee))
+            .await?;
+        *expected.entry((*channel).to_owned()).or_insert(0) += *fee;
+    }
+
+    // Each channel's net equals what was posted on it.
+    let fees = fee_revenue(&mut conn, FeeWindow::AllTime).await?;
+    let by = fees.by_channel();
+    for (channel, amount) in &expected {
+        let got = by
+            .get(&Some(channel.clone()))
+            .and_then(|m| m.get(&Currency::ETB))
+            .copied()
+            .unwrap_or(0);
+        assert_eq!(got, *amount, "channel {channel}");
+    }
+    // Nothing without a channel, and the total is the sum of the fees.
+    assert!(!by.contains_key(&None));
+    let posted_total: i64 = expected.values().sum();
+    assert_eq!(etb_of(&fees.total()), posted_total);
+
+    // The total reconciles to the income statement's revenue over all time.
+    let inception = AsOf::Time(Timestamp::from_micros(0));
+    let is = income_statement(&mut conn, inception, AsOf::Now).await?;
+    assert_eq!(etb_of(&fees.total()), etb_of(&is.revenue_total()));
+
+    // The whole window by time equals all-time.
+    let far = Timestamp::from_micros(i64::MAX / 2);
+    let between = fee_revenue(
+        &mut conn,
+        FeeWindow::Between {
+            from: Timestamp::from_micros(0),
+            to: far,
+        },
+    )
+    .await?;
+    assert_eq!(etb_of(&between.total()), posted_total);
+
+    // Close, then earn one more fee: the closed period keeps only its own.
+    let closed = close_period(&mut conn, "day-2").await?.period;
+    store.post(entry(8_900)?, pay("qr", 500)).await?;
+    let during = fee_revenue(&mut conn, FeeWindow::Period(closed.id)).await?;
+    assert_eq!(etb_of(&during.total()), posted_total);
+    let all = fee_revenue(&mut conn, FeeWindow::AllTime).await?;
+    assert_eq!(etb_of(&all.total()), posted_total + 500);
+
+    // An open or unknown period is refused.
+    assert!(
+        fee_revenue(&mut conn, FeeWindow::Period(closed.id + 1))
+            .await
+            .is_err()
+    );
+
     drop(conn);
     drop(store);
     db.drop().await?;

@@ -3531,6 +3531,65 @@ paths:
           schema:
             type: "string"
             format: "date-time"
+  /v1/reports/fee-revenue:
+    get:
+      operationId: "getFeeRevenue"
+      tags:
+        - "Reports"
+      summary: "Get fee revenue by channel"
+      description: "Fee revenue (the revenue accounts, 4010) over a window, net of refund give-backs, broken down by the payment channel in each entry's metadata (step 3.05, ADR-0014). Everything so far by default; the entries of a closed period with `period_id`; or entries recorded in a window with `from`/`to` (RFC 3339; `from` defaults to the beginning, `to` to now). Give `period_id`, or `from`/`to`, not both. The total reconciles to the income statement's revenue over the same window."
+      security:
+        - oauth2:
+            - "reports:read"
+      responses:
+        "200":
+          description: "The fee revenue."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/FeeRevenue"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          description: "The period is not closed"
+          content:
+            "application/problem+json":
+              schema:
+                $ref: "#/components/schemas/Problem"
+              examples:
+                period_not_closed:
+                  $ref: "#/components/examples/error-period_not_closed"
+        "429":
+          $ref: "#/components/responses/RateLimited"
+        "500":
+          $ref: "#/components/responses/InternalError"
+      parameters:
+        - name: "period_id"
+          in: "query"
+          description: "A closed period: its entries only."
+          example: 12
+          schema:
+            $ref: "#/components/schemas/PeriodId"
+        - name: "from"
+          in: "query"
+          description: "Open the window at this RFC 3339 time."
+          example: "2026-11-01T00:00:00Z"
+          schema:
+            type: "string"
+            format: "date-time"
+        - name: "to"
+          in: "query"
+          description: "Close the window at this RFC 3339 time."
+          example: "2026-12-01T00:00:00Z"
+          schema:
+            type: "string"
+            format: "date-time"
   /v1/reports/ageing:
     get:
       operationId: "getAgeing"
@@ -6213,6 +6272,84 @@ components:
               description: "Revenue minus expenses, per currency."
               items:
                 $ref: "#/components/schemas/Money"
+    FeeRevenueRow:
+      type: "object"
+      additionalProperties: false
+      required:
+        - "account"
+        - "reference"
+        - "channel"
+        - "net"
+      properties:
+        account:
+          $ref: "#/components/schemas/AccountId"
+        reference:
+          $ref: "#/components/schemas/Reference"
+        channel:
+          type:
+            - "string"
+            - "null"
+          description: "The payment channel from the entry's metadata, or null for fees with no channel."
+        net:
+          allOf:
+            - $ref: "#/components/schemas/Money"
+          description: "Credits minus debits on the fee account: fees earned, net of give-backs."
+    ChannelTotals:
+      type: "object"
+      additionalProperties: false
+      required:
+        - "channel"
+        - "amounts"
+      properties:
+        channel:
+          type:
+            - "string"
+            - "null"
+        amounts:
+          type: "array"
+          items:
+            $ref: "#/components/schemas/Money"
+    FeeRevenue:
+      type: "object"
+      additionalProperties: false
+      required:
+        - "window"
+        - "rows"
+        - "by_channel"
+        - "totals"
+      properties:
+        window:
+          type: "object"
+          additionalProperties: false
+          properties:
+            period_id:
+              oneOf:
+                - $ref: "#/components/schemas/PeriodId"
+                - type: "null"
+            from:
+              type:
+                - "string"
+                - "null"
+              format: "date-time"
+            to:
+              type:
+                - "string"
+                - "null"
+              format: "date-time"
+        rows:
+          type: "array"
+          items:
+            $ref: "#/components/schemas/FeeRevenueRow"
+        by_channel:
+          type: "array"
+          description: "Net fee revenue per channel, summed over accounts, per currency."
+          items:
+            $ref: "#/components/schemas/ChannelTotals"
+        totals:
+          type: "array"
+          description: "Net fee revenue per currency, across every account and channel."
+          items:
+            $ref: "#/components/schemas/Money"
     OpenItem:
       type: "object"
       additionalProperties: false
