@@ -124,6 +124,19 @@ impl TestDb {
             .password(&password)
     }
 
+    /// A `postgres://` URL for `role` on this database, for running a
+    /// separate process (such as the CLI) against it.
+    pub fn url(&self, role: &str) -> String {
+        let password = std::env::var(format!("MEZGEB_TEST_{}_PASSWORD", role.to_uppercase()))
+            .unwrap_or_else(|_| role.to_owned());
+        format!(
+            "postgres://{role}:{password}@{}:{}/{}",
+            self.admin.get_host(),
+            self.admin.get_port(),
+            self.name,
+        )
+    }
+
     pub async fn owner(&self) -> Result<PgConnection, sqlx::Error> {
         PgConnection::connect_with(&self.options("mezgeb_owner")).await
     }

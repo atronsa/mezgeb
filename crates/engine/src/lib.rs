@@ -16,8 +16,10 @@ mod clients;
 mod close;
 mod concurrency;
 mod entries;
+mod fee_revenue;
 mod holds;
 mod offline;
+mod offline_exposure;
 mod offline_lifecycle;
 mod offline_receipts;
 pub mod partitions;
@@ -27,6 +29,7 @@ pub mod recon;
 mod reports;
 mod rows;
 pub mod signing;
+mod statements;
 mod store;
 pub mod tamper;
 pub mod verification;
@@ -53,6 +56,7 @@ pub use close::{
 };
 pub use concurrency::{FaultPoint, Isolation, PostOptions, RetryStats};
 pub use entries::{EntryRecord, entry_record, entry_record_by_key};
+pub use fee_revenue::{FeeRevenue, FeeRevenueRow, FeeWindow, fee_revenue};
 pub use holds::{
     CaptureHold, HoldRequest, PlaceHold, all_holds, capture_hold, expire_due_holds, expire_hold,
     get_hold, hold_of, place_hold, release_hold,
@@ -63,6 +67,7 @@ pub use offline::{
     get_voucher, issue_offline_voucher, issuer_keys, register_device, set_device_status,
     set_tier_limits, tier_limits,
 };
+pub use offline_exposure::{OfflineExposure, Pending, offline_exposure};
 pub use offline_lifecycle::{
     Dispute, DisputeResolution, GAP_TIMEOUT_MICROS, Shortfall, TickReport, disputes, get_dispute,
     offline_tick, repay_shortfall, resolve_dispute, shortfalls,
@@ -85,6 +90,10 @@ pub use reports::{
     TrialBalanceRow, general_ledger, general_ledger_page, trial_balance,
 };
 pub use signing::Signer;
+pub use statements::{
+    BalanceSheet, BalanceSheetLine, IncomeStatement, IncomeStatementLine, balance_sheet,
+    income_statement,
+};
 pub use store::PgStore;
 pub use tamper::{
     AuditEvent, ChainReport, Checkpoint, NewAuditEvent, Receipt, append_audit, audit_events,
