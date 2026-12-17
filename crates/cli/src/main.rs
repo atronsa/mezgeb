@@ -8,6 +8,7 @@
 //! mezgeb-cli credential issue|list|revoke ... [--database-url URL]
 //! mezgeb-cli offline key|tier|device|check ... [--database-url URL]
 //! mezgeb-cli recon import|run|offline|breaks ... [--database-url URL]
+//! mezgeb-cli statement ACCOUNT [--from TIME] [--to TIME] [--out FILE] [--database-url URL]
 //! ```
 //!
 //! `verify` proves that the stored balances equal the journal
@@ -40,12 +41,16 @@
 //! `recon` imports bank statements and runs the daily reconciliation
 //! ([`recon`], ADR-0020). Connect as `mezgeb_verifier`.
 //!
+//! `statement` exports one account's statement — its general ledger over a
+//! window — as CSV ([`statement`], step 3.05). Connect as `mezgeb_readonly`.
+//!
 //! Planned: `import` (step 3.14).
 
 mod chain;
 mod clients;
 mod offline;
 mod recon;
+mod statement;
 
 use std::process::ExitCode;
 use std::time::Duration;
@@ -100,6 +105,10 @@ enum Command {
     },
     Recon {
         command: recon::ReconCommand,
+        url: Option<String>,
+    },
+    Statement {
+        command: statement::StatementCommand,
         url: Option<String>,
     },
 }
@@ -199,12 +208,26 @@ fn parse(args: &[String]) -> Result<Command, String> {
             let command = offline::parse(&rest)?;
             Ok(Command::Offline { command, url })
         }
+        Some("statement") => {
+            let mut rest = Vec::new();
+            let mut url = None;
+            while let Some(arg) = args.next() {
+                if arg == "--database-url" {
+                    url = Some(database_url(&mut args)?);
+                } else {
+                    rest.push(arg.clone());
+                }
+            }
+            let command = statement::parse(&rest)?;
+            Ok(Command::Statement { command, url })
+        }
         _ => Err(format!(
-            "{USAGE}\n{}\n{}\n{}\n{}",
+            "{USAGE}\n{}\n{}\n{}\n{}\n{}",
             clients::USAGE,
             chain::USAGE,
             offline::USAGE,
-            recon::USAGE
+            recon::USAGE,
+            statement::USAGE
         )),
     }
 }
@@ -374,6 +397,12 @@ async fn run(command: Command) -> Result<bool, String> {
         Command::Recon { command, url } => {
             let mut conn = connect(url).await?;
             let (out, clean) = recon::run(&mut conn, command).await?;
+            print!("{out}");
+            Ok(clean)
+        }
+        Command::Statement { command, url } => {
+            let mut conn = connect(url).await?;
+            let (out, clean) = statement::run(&mut conn, command).await?;
             print!("{out}");
             Ok(clean)
         }

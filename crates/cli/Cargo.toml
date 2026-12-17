@@ -11,6 +11,8 @@ mezgeb-engine.workspace = true
 mezgeb-offline.workspace = true
 serde.workspace = true
 sqlx.workspace = true
+# RFC 3339 statement windows, parsed and formatted as in the API.
+time = { version = "0.3", features = ["formatting", "parsing"] }
 tokio.workspace = true
 toml.workspace = true
 # v7: new clients and credentials get time-ordered IDs.
