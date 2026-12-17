@@ -158,6 +158,7 @@ pub struct AccountTemplate {
     prefix: Option<String>,
     allow_negative: bool,
     status: ChartStatus,
+    shards: u32,
 }
 
 impl AccountTemplate {
@@ -194,6 +195,21 @@ impl AccountTemplate {
 
     pub const fn status(&self) -> ChartStatus {
         self.status
+    }
+
+    /// How many physical shard rows back this one logical account (ADR-0023).
+    /// `1` for an ordinary account — the common case; greater than one only for
+    /// a write-hot internal aggregate the chart marks shardable, where a credit
+    /// is spread across the shards and the logical balance is their sum. The
+    /// shards are `0..shards`, and shard `0` is the account as it was before
+    /// sharding, so a count of `1` is behaviour-identical to no sharding.
+    pub const fn shards(&self) -> u32 {
+        self.shards
+    }
+
+    /// Whether this account is spread across more than one shard row.
+    pub const fn is_sharded(&self) -> bool {
+        self.shards > 1
     }
 }
 
@@ -237,6 +253,10 @@ pub enum ChartError {
     InvalidSubAccount(String),
     /// The account is reserved and cannot be opened yet.
     ReservedAccount(u16),
+    /// The shard count is zero; an account has at least one shard.
+    ShardCountZero(u16),
+    /// A control account was marked shardable; only a system account may be.
+    ShardedControlAccount(u16),
 }
 
 impl fmt::Display for ChartError {
@@ -281,6 +301,15 @@ impl fmt::Display for ChartError {
             ChartError::ReservedAccount(code) => {
                 write!(f, "account {code} is reserved and cannot be used yet")
             }
+            ChartError::ShardCountZero(code) => {
+                write!(f, "account {code} has a shard count of zero")
+            }
+            ChartError::ShardedControlAccount(code) => {
+                write!(
+                    f,
+                    "account {code} is a control account and cannot be sharded; only a system account may be"
+                )
+            }
         }
     }
 }
@@ -308,9 +337,18 @@ struct AccountFile {
     #[serde(default)]
     allow_negative: bool,
     status: ChartStatus,
+    /// Physical shard rows backing this logical account (ADR-0023); 1 (not
+    /// sharded) unless the chart marks a write-hot aggregate shardable.
+    #[serde(default = "one_shard")]
+    shards: u32,
     #[serde(default)]
     #[allow(dead_code)]
     description: String,
+}
+
+/// The default shard count: one row, i.e. not sharded.
+const fn one_shard() -> u32 {
+    1
 }
 
 fn valid_prefix(prefix: &str) -> bool {
@@ -337,6 +375,16 @@ fn validate_account(file: AccountFile) -> Result<AccountTemplate, ChartError> {
         }
         _ => {}
     }
+    // Sharding (ADR-0023) spreads one logical account across N physical rows.
+    // A count of zero is meaningless; more than one is only for a single
+    // write-hot aggregate (a system account), never a control family whose
+    // sub-accounts are themselves the many rows.
+    if file.shards == 0 {
+        return Err(ChartError::ShardCountZero(raw));
+    }
+    if file.shards > 1 && file.kind != AccountKind::System {
+        return Err(ChartError::ShardedControlAccount(raw));
+    }
     Ok(AccountTemplate {
         code,
         name: file.name,
@@ -345,6 +393,7 @@ fn validate_account(file: AccountFile) -> Result<AccountTemplate, ChartError> {
         prefix: file.prefix,
         allow_negative: file.allow_negative,
         status: file.status,
+        shards: file.shards,
     })
 }
 
@@ -487,6 +536,61 @@ status = "active"
         format!(
             "[[accounts]]\ncode = {code}\nname = \"X\"\ntype = \"{account_type}\"\nkind = \"{kind}\"\nstatus = \"active\"\n{extra}\n"
         )
+    }
+
+    #[test]
+    fn accounts_default_to_one_shard() -> Result<(), ChartError> {
+        let chart = chart(&format!("{SYSTEM}{CONTROL}"))?;
+        for template in chart.accounts() {
+            assert_eq!(
+                template.shards(),
+                1,
+                "{} defaults to one shard",
+                template.code()
+            );
+            assert!(!template.is_sharded());
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn a_system_account_can_be_marked_shardable() -> Result<(), ChartError> {
+        let chart = chart(&account(4010, "revenue", "system", "shards = 8"))?;
+        let fee = chart.account(AccountCode::new(4010)?).expect("4010");
+        assert_eq!(fee.shards(), 8);
+        assert!(fee.is_sharded());
+        Ok(())
+    }
+
+    #[test]
+    fn a_shard_count_of_zero_is_rejected() {
+        assert_eq!(
+            chart(&account(4010, "revenue", "system", "shards = 0")),
+            Err(ChartError::ShardCountZero(4010))
+        );
+    }
+
+    #[test]
+    fn a_control_account_cannot_be_sharded() {
+        assert_eq!(
+            chart(&account(
+                2010,
+                "liability",
+                "control",
+                "prefix = \"cust\"\nshards = 4"
+            )),
+            Err(ChartError::ShardedControlAccount(2010))
+        );
+        // One shard is fine on a control account: it is the not-sharded case.
+        assert!(
+            chart(&account(
+                2010,
+                "liability",
+                "control",
+                "prefix = \"cust\"\nshards = 1"
+            ))
+            .is_ok()
+        );
     }
 
     #[test]
