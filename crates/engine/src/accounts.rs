@@ -95,7 +95,12 @@ pub async fn open_account_keyed(
     .execute(&mut *conn)
     .await;
     match inserted {
-        Ok(_) => Ok(Opened::New(account)),
+        Ok(_) => {
+            // A shardable account materialises its extra shards (no-op at the
+            // default count of 1); shard 0 is `account`, inserted just above.
+            open_extra_shards(conn, &account, shards_for(chart, reference)).await?;
+            Ok(Opened::New(account))
+        }
         Err(error) => match constraint_violation(&error) {
             // A concurrent request with the same key won.
             Some((code, constraint))
@@ -117,6 +122,54 @@ pub async fn open_account_keyed(
             _ => Err(db(error)),
         },
     }
+}
+
+/// Materialises shards `1..shards` for a freshly opened shardable account
+/// (ADR-0023). Shard 0 is the row the caller has already inserted — the account
+/// it returns; the extra shards are ordinary zero-balance rows sharing its
+/// reference, each with a database-minted id, so that a credit can later be
+/// spread across them. A count of 1 (the default, every non-sharded account)
+/// does nothing, so this is a no-op on the ordinary path.
+///
+/// The extra shards inherit the template's `allow_negative` unchanged: moving
+/// the non-negative floor to the logical sum is the gated INV-8 change and is
+/// not done here (ADR-0023). It is harmless meanwhile because no chart marks an
+/// account shardable, so these rows are only ever created in tests.
+pub(crate) async fn open_extra_shards(
+    conn: &mut PgConnection,
+    account: &Account,
+    shards: u32,
+) -> Result<(), LedgerError> {
+    let code = i16::try_from(account.code().value()).map_err(storage)?;
+    for shard in 1..shards {
+        sqlx::query(
+            "INSERT INTO accounts
+                 (id, code, sub_account, name, account_type, currency, status,
+                  allow_negative, shard)
+             VALUES (gen_random_uuid(), $1, $2, $3, $4, $5, $6, $7, $8)",
+        )
+        .bind(code)
+        .bind(account.sub_account())
+        .bind(account.name())
+        .bind(account.account_type().as_str())
+        .bind(account.currency().code())
+        .bind(account.status().as_str())
+        .bind(account.allow_negative())
+        .bind(i16::try_from(shard).map_err(storage)?)
+        .execute(&mut *conn)
+        .await
+        .map_err(db)?;
+    }
+    Ok(())
+}
+
+/// The shard count the chart gives an account reference, or 1 if the reference
+/// does not resolve (the caller has already opened it, so it does).
+pub(crate) fn shards_for(chart: &Chart, reference: &str) -> u32 {
+    chart
+        .resolve(reference)
+        .map(|(template, _)| template.shards())
+        .unwrap_or(1)
 }
 
 /// An account, by ID.
@@ -143,9 +196,12 @@ pub async fn account_by_reference(
     let Some((code, sub)) = split_reference(reference) else {
         return Ok(None);
     };
+    // Shard 0 is the canonical row for a reference (it is the whole account when
+    // not sharded). Callers that need the logical balance of a sharded account
+    // sum its shards; that logical read is a later step (ADR-0023).
     let row = sqlx::query(sqlx::AssertSqlSafe(format!(
         "SELECT {ACCOUNT_COLUMNS} FROM accounts
-          WHERE code = $1 AND sub_account IS NOT DISTINCT FROM $2"
+          WHERE code = $1 AND sub_account IS NOT DISTINCT FROM $2 AND shard = 0"
     )))
     .bind(code)
     .bind(sub)

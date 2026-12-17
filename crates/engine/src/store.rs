@@ -9,6 +9,7 @@ use mezgeb_core::{
 };
 use sqlx::{PgConnection, PgPool, Row};
 
+use crate::accounts::{open_extra_shards, shards_for};
 use crate::concurrency::PostOptions;
 use crate::holds::{self, CaptureHold, HoldRequest, PlaceHold};
 use crate::post::{PostRequest, post_entry_with, reverse_entry_with};
@@ -145,6 +146,9 @@ impl Ledger for PgStore {
             }
             _ => db(e),
         })?;
+        // A shardable account materialises its extra shards (no-op at the
+        // default count of 1); shard 0 is `account`, inserted just above.
+        open_extra_shards(&mut conn, &account, shards_for(chart, reference)).await?;
         Ok(account)
     }
 
