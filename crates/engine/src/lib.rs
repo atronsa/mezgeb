@@ -11,20 +11,25 @@
 mod accounts;
 mod adjustments;
 mod ageing;
+pub mod archival;
 mod clients;
 mod close;
 mod concurrency;
 mod entries;
+mod fee_revenue;
 mod holds;
 mod offline;
+mod offline_exposure;
 mod offline_lifecycle;
 mod offline_receipts;
+pub mod partitions;
 mod periods;
 mod post;
 pub mod recon;
 mod reports;
 mod rows;
 pub mod signing;
+mod statements;
 mod store;
 pub mod tamper;
 pub mod verification;
@@ -39,6 +44,7 @@ pub use adjustments::{
     get_adjustment, reject_adjustment, request_adjustment,
 };
 pub use ageing::{OpenItem, ageing};
+pub use archival::{ArchiveMonth, ArchiveReport, ArchivedTable, archive_month, restore_month};
 pub use clients::{
     Client, ClientError, Credential, EXCLUSIVE_ROLES, ROLES, TokenOwner, add_credential,
     check_roles, client_by_name, create_client, credential_for_login, disable_client,
@@ -50,6 +56,7 @@ pub use close::{
 };
 pub use concurrency::{FaultPoint, Isolation, PostOptions, RetryStats};
 pub use entries::{EntryRecord, entry_record, entry_record_by_key};
+pub use fee_revenue::{FeeRevenue, FeeRevenueRow, FeeWindow, fee_revenue};
 pub use holds::{
     CaptureHold, HoldRequest, PlaceHold, all_holds, capture_hold, expire_due_holds, expire_hold,
     get_hold, hold_of, place_hold, release_hold,
@@ -60,6 +67,7 @@ pub use offline::{
     get_voucher, issue_offline_voucher, issuer_keys, register_device, set_device_status,
     set_tier_limits, tier_limits,
 };
+pub use offline_exposure::{OfflineExposure, Pending, offline_exposure};
 pub use offline_lifecycle::{
     Dispute, DisputeResolution, GAP_TIMEOUT_MICROS, Shortfall, TickReport, disputes, get_dispute,
     offline_tick, repay_shortfall, resolve_dispute, shortfalls,
@@ -68,6 +76,9 @@ pub use offline_receipts::{
     IngestResult, OfflineAccounts, OfflineBooks, Parts, PayRequest, ReceiptRecord, RepayRequest,
     ReturnRequest, SettleRequest, Settled, Upload, digest_hex, ingest_receipt, offline_fee_bps,
     set_late_deadline, set_offline_fee, voucher_receipts,
+};
+pub use partitions::{
+    PARTITIONED_TABLES, PartitionMaintenanceReport, TablePartitions, ensure_partitions_ahead,
 };
 pub use periods::{Period, PeriodStatus, all_periods, current_period};
 pub use post::{
@@ -79,6 +90,10 @@ pub use reports::{
     TrialBalanceRow, general_ledger, general_ledger_page, trial_balance,
 };
 pub use signing::Signer;
+pub use statements::{
+    BalanceSheet, BalanceSheetLine, IncomeStatement, IncomeStatementLine, balance_sheet,
+    income_statement,
+};
 pub use store::PgStore;
 pub use tamper::{
     AuditEvent, ChainReport, Checkpoint, NewAuditEvent, Receipt, append_audit, audit_events,

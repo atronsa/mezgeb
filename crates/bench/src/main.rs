@@ -49,6 +49,13 @@
 //! 3600), `--bucket-secs` to the interval (e.g. 60), and `--metrics-out` to
 //! write JSON for `tools/soak-dashboard/`. See `soak.rs`.
 //!
+//! **`--reports`** instead runs the step 3.05 reports-under-load regression
+//! (testing requirement §5): it measures the posting p99 of the realistic
+//! workload alone, then again while `--reporters` tasks loop the whole report
+//! suite through `mezgeb_readonly` at a cadence (`--report-interval`, seconds,
+//! default 1), and judges the p99 regression against an agreed limit. Needs
+//! `--rate`. See `reports.rs`.
+//!
 //! **`--load`** instead bulk-loads a large dataset for step 3.02 index and
 //! query-plan work: it (re)creates a persistent database (`--load-db`,
 //! default `mezgeb_load`) and `COPY`s `--entries` synthetic entries (two lines
@@ -88,6 +95,7 @@ mod load;
 mod realistic;
 mod recon;
 mod rehearse;
+mod reports;
 mod soak;
 mod workload;
 
@@ -239,6 +247,18 @@ pub(crate) struct Config {
     pub(crate) window_ms: u64,
     /// Coordinator: how many committers batch concurrently (ADR-0022 redesign).
     pub(crate) committers: usize,
+    /// Run the reports-under-load regression (step 3.05 testing requirement
+    /// §5) instead of a benchmark: measure posting p99 with and without a
+    /// concurrent report suite and judge the regression. Needs `--rate`. See
+    /// `reports.rs`.
+    pub(crate) reports: bool,
+    /// Reports-under-load: how many concurrent reporter loops run in the
+    /// second phase.
+    pub(crate) reporters: u64,
+    /// Reports-under-load: seconds between the start of one report suite and
+    /// the next, per reporter — the reporting cadence. A suite that outlasts
+    /// the interval makes the passes run back to back.
+    pub(crate) report_interval_secs: f64,
 }
 
 /// The benchmark's signing key: postings sign their receipts as the
@@ -279,6 +299,9 @@ fn parse(args: &[String]) -> Result<Config> {
         coordinator: 0,
         window_ms: 2,
         committers: 4,
+        reports: false,
+        reporters: 1,
+        report_interval_secs: 1.0,
     };
     let mut args = args.iter().skip(1);
     while let Some(flag) = args.next() {
@@ -292,6 +315,10 @@ fn parse(args: &[String]) -> Result<Config> {
         }
         if flag == "--load" {
             config.load = true;
+            continue;
+        }
+        if flag == "--reports" {
+            config.reports = true;
             continue;
         }
         if flag == "--rehearse" {
@@ -327,6 +354,8 @@ fn parse(args: &[String]) -> Result<Config> {
             "--coordinator" => config.coordinator = value.parse()?,
             "--window-ms" => config.window_ms = value.parse()?,
             "--committers" => config.committers = value.parse()?,
+            "--reporters" => config.reporters = value.parse()?,
+            "--report-interval" => config.report_interval_secs = value.parse()?,
             "--scenarios" => {
                 config.scenarios = value
                     .split(',')
@@ -389,6 +418,22 @@ fn parse(args: &[String]) -> Result<Config> {
     }
     if config.coordinator > 0 && config.committers == 0 {
         return Err("--committers must be at least 1".into());
+    }
+    if config.reports {
+        if config.rate.is_none() {
+            return Err(
+                "reports-under-load needs --rate (it runs open loop at a fixed rate)".into(),
+            );
+        }
+        if config.reporters == 0 {
+            return Err("--reporters must be at least 1".into());
+        }
+        if config.merchants == 0 {
+            return Err("--merchants must be at least 1".into());
+        }
+        if config.report_interval_secs < 0.0 || config.report_interval_secs.is_nan() {
+            return Err("--report-interval must be 0 or more (0 runs suites back to back)".into());
+        }
     }
     Ok(config)
 }
@@ -839,6 +884,9 @@ async fn run(config: Config) -> Result<bool> {
     }
     if config.load {
         return load::run(config).await;
+    }
+    if config.reports {
+        return reports::run(config).await;
     }
     if config.rehearse {
         return rehearse::run(config).await;
