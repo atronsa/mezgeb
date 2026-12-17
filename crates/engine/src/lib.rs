@@ -18,6 +18,7 @@ mod entries;
 mod fee_revenue;
 mod holds;
 mod offline;
+mod offline_exposure;
 mod offline_lifecycle;
 mod offline_receipts;
 mod periods;
@@ -63,6 +64,7 @@ pub use offline::{
     get_voucher, issue_offline_voucher, issuer_keys, register_device, set_device_status,
     set_tier_limits, tier_limits,
 };
+pub use offline_exposure::{OfflineExposure, Pending, offline_exposure};
 pub use offline_lifecycle::{
     Dispute, DisputeResolution, GAP_TIMEOUT_MICROS, Shortfall, TickReport, disputes, get_dispute,
     offline_tick, repay_shortfall, resolve_dispute, shortfalls,

@@ -3590,6 +3590,33 @@ paths:
           schema:
             type: "string"
             format: "date-time"
+  /v1/reports/offline-exposure:
+    get:
+      operationId: "getOfflineExposure"
+      tags:
+        - "Reports"
+      summary: "Get offline / escrow exposure"
+      description: "How much money is at stake because of offline payments, as one consistent snapshot (step 3.05, ADR-0010, ADR-0019): escrow held in 2050 (reserved, not yet spent or returned), receipts awaiting synchronisation (uploaded but not yet settled, so not yet in escrow held), and unrecovered offline losses in 5030 (which equal the unpaid shortfalls). The three money figures are distinct states and are never summed."
+      security:
+        - oauth2:
+            - "reports:read"
+      responses:
+        "200":
+          description: "The offline exposure."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/OfflineExposure"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "429":
+          $ref: "#/components/responses/RateLimited"
+        "500":
+          $ref: "#/components/responses/InternalError"
   /v1/reports/ageing:
     get:
       operationId: "getAgeing"
@@ -6350,6 +6377,65 @@ components:
           description: "Net fee revenue per currency, across every account and channel."
           items:
             $ref: "#/components/schemas/Money"
+    PendingItems:
+      type: "object"
+      additionalProperties: false
+      required:
+        - "count"
+        - "amount"
+      properties:
+        count:
+          type: "integer"
+          format: "int64"
+          minimum: 0
+        amount:
+          type: "array"
+          items:
+            $ref: "#/components/schemas/Money"
+    OfflineExposure:
+      type: "object"
+      additionalProperties: false
+      required:
+        - "as_of"
+        - "escrow_held"
+        - "live_vouchers"
+        - "awaiting_sync"
+        - "unrecovered_losses"
+        - "unpaid_shortfalls"
+        - "open_disputes"
+      properties:
+        as_of:
+          type: "string"
+          format: "date-time"
+          description: "The snapshot moment: every figure is the state committed by here."
+        escrow_held:
+          type: "array"
+          description: "Money reserved in offline escrow (2050), not yet spent or returned, per currency."
+          items:
+            $ref: "#/components/schemas/Money"
+        live_vouchers:
+          type: "integer"
+          format: "int64"
+          minimum: 0
+          description: "Vouchers still holding escrow (active, grace or frozen)."
+        awaiting_sync:
+          allOf:
+            - $ref: "#/components/schemas/PendingItems"
+          description: "Receipts uploaded but not yet settled (waiting on an earlier one); not yet in escrow held."
+        unrecovered_losses:
+          type: "array"
+          description: "Offline settlement losses (5030) not yet recovered, per currency."
+          items:
+            $ref: "#/components/schemas/Money"
+        unpaid_shortfalls:
+          allOf:
+            - $ref: "#/components/schemas/PendingItems"
+          description: "The unpaid shortfalls the losses correspond to; its amount equals unrecovered_losses."
+        open_disputes:
+          type: "integer"
+          format: "int64"
+          minimum: 0
+          description: "Frozen vouchers with a dispute still open."
     OpenItem:
       type: "object"
       additionalProperties: false

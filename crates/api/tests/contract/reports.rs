@@ -69,6 +69,16 @@ pub async fn trial_balance_and_ageing(api: &Api, period: i64) -> Result<(), BoxE
         200
     );
 
+    // Offline exposure: a consistent snapshot of escrow, awaiting-sync and
+    // losses. (The offline scenarios run after this; the shape is checked here.)
+    let exposure = expect!(
+        api.get("/v1/reports/offline-exposure", OPERATOR).await?,
+        200
+    );
+    assert!(exposure.body["escrow_held"].is_array());
+    assert!(exposure.body["awaiting_sync"]["count"].is_number());
+    assert!(exposure.body["unpaid_shortfalls"]["amount"].is_array());
+
     expect!(api.get("/v1/reports/ageing", OPERATOR).await?, 200);
     expect!(
         api.get("/v1/reports/ageing?code=2060&code=9030", OPERATOR)
