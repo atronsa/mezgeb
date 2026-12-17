@@ -9,12 +9,13 @@ use std::collections::BTreeMap;
 use std::time::Duration;
 
 use mezgeb_core::{
-    AccountId, Chart, ClientId, Currency, EntryDraft, EntryId, Ledger, LedgerError, Money,
-    Timestamp,
+    AccountId, AccountType, Chart, ClientId, Currency, EntryDraft, EntryId, Ledger, LedgerError,
+    Money, Timestamp,
 };
 use mezgeb_engine::{
-    AsOf, PeriodFinding, PeriodStatus, PgStore, PostOptions, all_periods, begin_close,
-    close_period, current_period, finish_close, general_ledger, period_snapshots, trial_balance,
+    AsOf, FeeWindow, PeriodFinding, PeriodStatus, PgStore, PostOptions, all_periods, balance_sheet,
+    begin_close, close_period, current_period, fee_revenue, finish_close, general_ledger,
+    income_statement, period_snapshots, trial_balance,
 };
 use sqlx::{PgConnection, Row};
 use support::{Server, TestDb, TestResult, exec, uuid7};
@@ -597,6 +598,228 @@ async fn thirty_days_of_snapshots_match_the_full_recomputation() -> TestResult {
         .fetch_one(&mut conn)
         .await?;
     assert_eq!(closed, 30);
+    drop(conn);
+    drop(store);
+    db.drop().await?;
+    Ok(())
+}
+
+/// The ETB component of a per-currency total.
+fn etb_of(totals: &BTreeMap<Currency, i64>) -> i64 {
+    totals.get(&Currency::ETB).copied().unwrap_or(0)
+}
+
+/// The balance sheet balances in every currency, and its net-income fold
+/// equals the revenue-minus-expense of the trial balance it classifies
+/// (step 3.05, ADR-0025).
+#[tokio::test]
+async fn balance_sheet_balances_and_reconciles_to_the_trial_balance() -> TestResult {
+    let Some(server) = Server::from_env()? else {
+        return Ok(());
+    };
+    let (db, mut store) = setup(&server, 5).await?;
+    let mut rng = SplitMix(7);
+    for n in 0..40 {
+        store
+            .post(entry(3_000 + n)?, random_draft(&mut rng)?)
+            .await?;
+    }
+    let mut conn = db.app().await?;
+    let closed = close_period(&mut conn, "day-2").await?.period;
+    for n in 0..40 {
+        store
+            .post(entry(4_000 + n)?, random_draft(&mut rng)?)
+            .await?;
+    }
+
+    for as_of in [AsOf::Now, AsOf::Period(closed.id)] {
+        let tb = trial_balance(&mut conn, as_of).await?;
+        let bs = balance_sheet(&mut conn, as_of).await?;
+        assert!(bs.is_balanced(), "{as_of:?}: {:?}", bs.assets_total());
+
+        // Assets = liabilities + equity + net income, in ETB.
+        let mut other = etb_of(&bs.liabilities_total());
+        other += etb_of(&bs.equity_total());
+        assert_eq!(etb_of(&bs.assets_total()), other, "{as_of:?}");
+
+        // Net income folded in equals revenue minus expenses from the same
+        // trial balance, to the santim.
+        let type_total = |want: AccountType| -> i64 {
+            tb.rows
+                .iter()
+                .filter(|r| r.account_type == want)
+                .map(|r| r.balance())
+                .sum()
+        };
+        let expected = type_total(AccountType::Revenue) - type_total(AccountType::Expense);
+        assert_eq!(etb_of(&bs.net_income), expected, "{as_of:?}");
+
+        // Each classified section sums to its account type in the trial balance.
+        let section = |lines: &[mezgeb_engine::BalanceSheetLine]| -> i64 {
+            lines.iter().map(|l| l.amount).sum()
+        };
+        assert_eq!(
+            section(&bs.assets),
+            type_total(AccountType::Asset),
+            "{as_of:?}"
+        );
+        assert_eq!(
+            section(&bs.liabilities),
+            type_total(AccountType::Liability),
+            "{as_of:?}"
+        );
+    }
+    drop(conn);
+    drop(store);
+    db.drop().await?;
+    Ok(())
+}
+
+/// The income statement is the difference of two trial balances: windows add
+/// up, and the inception-to-X result equals the balance sheet's net income at
+/// X (step 3.05, ADR-0025).
+#[tokio::test]
+async fn income_statement_adds_across_windows_and_matches_the_balance_sheet() -> TestResult {
+    let Some(server) = Server::from_env()? else {
+        return Ok(());
+    };
+    let (db, mut store) = setup(&server, 5).await?;
+    let mut rng = SplitMix(13);
+    let mut conn = db.app().await?;
+    for n in 0..25 {
+        store
+            .post(entry(5_000 + n)?, random_draft(&mut rng)?)
+            .await?;
+    }
+    let first = close_period(&mut conn, "day-2").await?.period;
+    for n in 0..25 {
+        store
+            .post(entry(6_000 + n)?, random_draft(&mut rng)?)
+            .await?;
+    }
+    let second = close_period(&mut conn, "day-3").await?.period;
+    for n in 0..25 {
+        store
+            .post(entry(7_000 + n)?, random_draft(&mut rng)?)
+            .await?;
+    }
+
+    let inception = AsOf::Time(Timestamp::from_micros(0));
+    let full = income_statement(&mut conn, inception, AsOf::Now).await?;
+    let to_first = income_statement(&mut conn, inception, AsOf::Period(first.id)).await?;
+    let first_to_second =
+        income_statement(&mut conn, AsOf::Period(first.id), AsOf::Period(second.id)).await?;
+    let second_to_now = income_statement(&mut conn, AsOf::Period(second.id), AsOf::Now).await?;
+
+    // The three windows partition inception→now: their net incomes add up.
+    let parts = etb_of(&to_first.net_income())
+        + etb_of(&first_to_second.net_income())
+        + etb_of(&second_to_now.net_income());
+    assert_eq!(etb_of(&full.net_income()), parts);
+
+    // Inception→X net income equals the balance sheet's net income at X.
+    for period in [first, second] {
+        let window = income_statement(&mut conn, inception, AsOf::Period(period.id)).await?;
+        let bs = balance_sheet(&mut conn, AsOf::Period(period.id)).await?;
+        assert_eq!(window.net_income(), bs.net_income, "period {}", period.id);
+    }
+    let now = income_statement(&mut conn, inception, AsOf::Now).await?;
+    let bs_now = balance_sheet(&mut conn, AsOf::Now).await?;
+    assert_eq!(now.net_income(), bs_now.net_income);
+
+    // The harness only moves revenue (fees), never expenses.
+    assert!(full.expenses.is_empty());
+    assert!(etb_of(&full.revenue_total()) > 0);
+    drop(conn);
+    drop(store);
+    db.drop().await?;
+    Ok(())
+}
+
+/// Fee revenue, split by the payment channel in each entry's metadata, adds
+/// up per channel to what was posted, sums to the income statement's revenue,
+/// and a closed period restricts it to that period's entries (step 3.05,
+/// ADR-0014, ADR-0025).
+#[tokio::test]
+async fn fee_revenue_splits_by_channel_and_reconciles_to_revenue() -> TestResult {
+    let Some(server) = Server::from_env()? else {
+        return Ok(());
+    };
+    let (db, mut store) = setup(&server, 5).await?;
+    let mut conn = db.app().await?;
+
+    // Merchant-payment-shaped entries: wallet pays the merchant, a fee is
+    // credited to 4010, and the channel used rides along in the metadata.
+    let pay = |channel: &str, fee: i64| {
+        let mut draft = EntryDraft::default()
+            .debit(wallet(0).expect("wallet"), etb(10_000))
+            .credit(account(MERCHANT).expect("merchant"), etb(10_000 - fee))
+            .credit(account(FEES).expect("fees"), etb(fee));
+        draft.metadata.insert("channel".into(), channel.to_owned());
+        draft
+    };
+    let posted = [
+        ("qr", 100),
+        ("card_tap", 200),
+        ("qr", 300),
+        ("phone_tap", 400),
+    ];
+    let mut expected: BTreeMap<String, i64> = BTreeMap::new();
+    for (i, (channel, fee)) in posted.iter().enumerate() {
+        store
+            .post(entry(8_000 + i as u64)?, pay(channel, *fee))
+            .await?;
+        *expected.entry((*channel).to_owned()).or_insert(0) += *fee;
+    }
+
+    // Each channel's net equals what was posted on it.
+    let fees = fee_revenue(&mut conn, FeeWindow::AllTime).await?;
+    let by = fees.by_channel();
+    for (channel, amount) in &expected {
+        let got = by
+            .get(&Some(channel.clone()))
+            .and_then(|m| m.get(&Currency::ETB))
+            .copied()
+            .unwrap_or(0);
+        assert_eq!(got, *amount, "channel {channel}");
+    }
+    // Nothing without a channel, and the total is the sum of the fees.
+    assert!(!by.contains_key(&None));
+    let posted_total: i64 = expected.values().sum();
+    assert_eq!(etb_of(&fees.total()), posted_total);
+
+    // The total reconciles to the income statement's revenue over all time.
+    let inception = AsOf::Time(Timestamp::from_micros(0));
+    let is = income_statement(&mut conn, inception, AsOf::Now).await?;
+    assert_eq!(etb_of(&fees.total()), etb_of(&is.revenue_total()));
+
+    // The whole window by time equals all-time.
+    let far = Timestamp::from_micros(i64::MAX / 2);
+    let between = fee_revenue(
+        &mut conn,
+        FeeWindow::Between {
+            from: Timestamp::from_micros(0),
+            to: far,
+        },
+    )
+    .await?;
+    assert_eq!(etb_of(&between.total()), posted_total);
+
+    // Close, then earn one more fee: the closed period keeps only its own.
+    let closed = close_period(&mut conn, "day-2").await?.period;
+    store.post(entry(8_900)?, pay("qr", 500)).await?;
+    let during = fee_revenue(&mut conn, FeeWindow::Period(closed.id)).await?;
+    assert_eq!(etb_of(&during.total()), posted_total);
+    let all = fee_revenue(&mut conn, FeeWindow::AllTime).await?;
+    assert_eq!(etb_of(&all.total()), posted_total + 500);
+
+    // An open or unknown period is refused.
+    assert!(
+        fee_revenue(&mut conn, FeeWindow::Period(closed.id + 1))
+            .await
+            .is_err()
+    );
+
     drop(conn);
     drop(store);
     db.drop().await?;
