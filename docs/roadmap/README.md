@@ -194,7 +194,7 @@ plausibly adds 1–3 months after step 4.04. No gate is shortened to hit a date.
 | 3.02 | [Indexing and Query Optimisation](phase-3-scale-and-integration/02-indexing-and-query-optimisation.md) | 34 | Not started |
 | 3.03 | [Hot Accounts and Contention](phase-3-scale-and-integration/03-hot-accounts-and-contention.md) | 35 | Not started |
 | 3.04 | [Partitioning, Retention and Archival](phase-3-scale-and-integration/04-partitioning-and-archival.md) | 36 | Not started |
-| 3.05 | [Reporting and Financial Statements](phase-3-scale-and-integration/05-reporting-and-financial-statements.md) | 37 | Not started |
+| 3.05 | [Reporting and Financial Statements](phase-3-scale-and-integration/05-reporting-and-financial-statements.md) | 37 | Done ([evidence](../evidence/3.05-reporting-and-financial-statements.md); reference-hardware §5 run and accounting-review exit gate pending) |
 | 3.06 | [Transactional Outbox and Event Integration](phase-3-scale-and-integration/06-transactional-outbox.md) | 38 | Not started |
 | 3.07 | [Merchant Settlement Automation](phase-3-scale-and-integration/07-merchant-settlement.md) | 39 | Not started |
 | 3.08 | [Multi-Currency, Multi-Tenant and ISO 20022 Evaluation](phase-3-scale-and-integration/08-multi-currency-and-multi-tenant.md) | 40 | Not started |
