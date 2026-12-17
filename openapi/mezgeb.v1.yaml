@@ -3414,6 +3414,123 @@ paths:
           schema:
             type: "string"
             format: "date-time"
+  /v1/reports/balance-sheet:
+    get:
+      operationId: "getBalanceSheet"
+      tags:
+        - "Reports"
+      summary: "Get a balance sheet"
+      description: "Assets against liabilities and equity, classified from the trial balance (step 3.05, ADR-0025). The accumulated revenue-minus-expenses result is folded into equity, so the sheet balances in every currency, for the same reason the trial balance does (INV-2). As of now by default; as of the end of a closed period with `period_id`, from its snapshot; or as of a time with `as_of`. At most one of `period_id` and `as_of`."
+      security:
+        - oauth2:
+            - "reports:read"
+      responses:
+        "200":
+          description: "The balance sheet."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/BalanceSheet"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          description: "The period is not closed"
+          content:
+            "application/problem+json":
+              schema:
+                $ref: "#/components/schemas/Problem"
+              examples:
+                period_not_closed:
+                  $ref: "#/components/examples/error-period_not_closed"
+        "429":
+          $ref: "#/components/responses/RateLimited"
+        "500":
+          $ref: "#/components/responses/InternalError"
+      parameters:
+        - name: "period_id"
+          in: "query"
+          description: "A closed period."
+          example: 12
+          schema:
+            $ref: "#/components/schemas/PeriodId"
+        - name: "as_of"
+          in: "query"
+          description: "An RFC 3339 time."
+          example: "2026-11-14T00:00:00Z"
+          schema:
+            type: "string"
+            format: "date-time"
+  /v1/reports/income-statement:
+    get:
+      operationId: "getIncomeStatement"
+      tags:
+        - "Reports"
+      summary: "Get an income statement"
+      description: "Revenue and expense flows over a window `(from, to]`, computed as the difference of the trial balance at the two anchors (step 3.05, ADR-0025). The window opens at inception unless a start is given; it ends now unless an end is given. Give `from_period_id` or `from` (not both) for the start, and `to_period_id` or `to` (not both) for the end. The inception-to-X result equals the balance sheet's net income at X."
+      security:
+        - oauth2:
+            - "reports:read"
+      responses:
+        "200":
+          description: "The income statement."
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/IncomeStatement"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          description: "A named period is not closed"
+          content:
+            "application/problem+json":
+              schema:
+                $ref: "#/components/schemas/Problem"
+              examples:
+                period_not_closed:
+                  $ref: "#/components/examples/error-period_not_closed"
+        "429":
+          $ref: "#/components/responses/RateLimited"
+        "500":
+          $ref: "#/components/responses/InternalError"
+      parameters:
+        - name: "from_period_id"
+          in: "query"
+          description: "Open the window at the end of this closed period."
+          example: 11
+          schema:
+            $ref: "#/components/schemas/PeriodId"
+        - name: "from"
+          in: "query"
+          description: "Open the window at this RFC 3339 time."
+          example: "2026-11-01T00:00:00Z"
+          schema:
+            type: "string"
+            format: "date-time"
+        - name: "to_period_id"
+          in: "query"
+          description: "Close the window at the end of this closed period."
+          example: 12
+          schema:
+            $ref: "#/components/schemas/PeriodId"
+        - name: "to"
+          in: "query"
+          description: "Close the window at this RFC 3339 time."
+          example: "2026-11-14T00:00:00Z"
+          schema:
+            type: "string"
+            format: "date-time"
   /v1/reports/ageing:
     get:
       operationId: "getAgeing"
@@ -5940,6 +6057,162 @@ components:
         balanced:
           type: "boolean"
           description: "Debit balances equal credit balances in every currency (INV-2)."
+    StatementLine:
+      type: "object"
+      additionalProperties: false
+      required:
+        - "account"
+        - "reference"
+        - "type"
+        - "amount"
+      properties:
+        account:
+          $ref: "#/components/schemas/AccountId"
+        reference:
+          $ref: "#/components/schemas/Reference"
+        type:
+          type: "string"
+          enum:
+            - "asset"
+            - "liability"
+            - "equity"
+            - "revenue"
+            - "expense"
+        amount:
+          allOf:
+            - $ref: "#/components/schemas/Money"
+          description: "The balance or flow on the account's normal side."
+    BalanceSheet:
+      type: "object"
+      additionalProperties: false
+      required:
+        - "as_of"
+        - "assets"
+        - "liabilities"
+        - "equity"
+        - "net_income"
+        - "totals"
+        - "balanced"
+      properties:
+        as_of:
+          type: "object"
+          additionalProperties: false
+          properties:
+            period_id:
+              oneOf:
+                - $ref: "#/components/schemas/PeriodId"
+                - type: "null"
+            time:
+              type:
+                - "string"
+                - "null"
+              format: "date-time"
+        assets:
+          type: "array"
+          items:
+            $ref: "#/components/schemas/StatementLine"
+        liabilities:
+          type: "array"
+          items:
+            $ref: "#/components/schemas/StatementLine"
+        equity:
+          type: "array"
+          items:
+            $ref: "#/components/schemas/StatementLine"
+        net_income:
+          type: "array"
+          description: "Accumulated revenue minus expenses, per currency, folded into equity."
+          items:
+            $ref: "#/components/schemas/Money"
+        totals:
+          type: "object"
+          additionalProperties: false
+          required:
+            - "assets"
+            - "liabilities"
+            - "equity"
+          properties:
+            assets:
+              type: "array"
+              items:
+                $ref: "#/components/schemas/Money"
+            liabilities:
+              type: "array"
+              items:
+                $ref: "#/components/schemas/Money"
+            equity:
+              type: "array"
+              description: "Equity with the current result (net income) folded in."
+              items:
+                $ref: "#/components/schemas/Money"
+        balanced:
+          type: "boolean"
+          description: "Assets equal liabilities plus equity in every currency (INV-2)."
+    IncomeStatement:
+      type: "object"
+      additionalProperties: false
+      required:
+        - "from"
+        - "to"
+        - "revenue"
+        - "expenses"
+        - "totals"
+      properties:
+        from:
+          type: "object"
+          additionalProperties: false
+          properties:
+            period_id:
+              oneOf:
+                - $ref: "#/components/schemas/PeriodId"
+                - type: "null"
+            time:
+              type:
+                - "string"
+                - "null"
+              format: "date-time"
+        to:
+          type: "object"
+          additionalProperties: false
+          properties:
+            period_id:
+              oneOf:
+                - $ref: "#/components/schemas/PeriodId"
+                - type: "null"
+            time:
+              type:
+                - "string"
+                - "null"
+              format: "date-time"
+        revenue:
+          type: "array"
+          items:
+            $ref: "#/components/schemas/StatementLine"
+        expenses:
+          type: "array"
+          items:
+            $ref: "#/components/schemas/StatementLine"
+        totals:
+          type: "object"
+          additionalProperties: false
+          required:
+            - "revenue"
+            - "expenses"
+            - "net_income"
+          properties:
+            revenue:
+              type: "array"
+              items:
+                $ref: "#/components/schemas/Money"
+            expenses:
+              type: "array"
+              items:
+                $ref: "#/components/schemas/Money"
+            net_income:
+              type: "array"
+              description: "Revenue minus expenses, per currency."
+              items:
+                $ref: "#/components/schemas/Money"
     OpenItem:
       type: "object"
       additionalProperties: false

@@ -25,6 +25,7 @@ pub mod recon;
 mod reports;
 mod rows;
 pub mod signing;
+mod statements;
 mod store;
 pub mod tamper;
 pub mod verification;
@@ -79,6 +80,10 @@ pub use reports::{
     TrialBalanceRow, general_ledger, general_ledger_page, trial_balance,
 };
 pub use signing::Signer;
+pub use statements::{
+    BalanceSheet, BalanceSheetLine, IncomeStatement, IncomeStatementLine, balance_sheet,
+    income_statement,
+};
 pub use store::PgStore;
 pub use tamper::{
     AuditEvent, ChainReport, Checkpoint, NewAuditEvent, Receipt, append_audit, audit_events,

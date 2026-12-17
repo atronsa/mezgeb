@@ -1,11 +1,13 @@
-//! Reports: trial balance and ageing.
+//! Reports: trial balance, balance sheet, income statement and ageing.
+
+use std::collections::BTreeMap;
 
 use axum::Router;
 use axum::extract::State;
 use axum::http::StatusCode;
 use axum::routing::get;
-use mezgeb_core::Money;
-use mezgeb_engine::AsOf;
+use mezgeb_core::{Currency, Money, Timestamp};
+use mezgeb_engine::{AsOf, BalanceSheetLine, IncomeStatementLine};
 use mezgeb_ops::AGED_ACCOUNTS;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -21,7 +23,17 @@ use crate::wire::{MoneyJson, format_time, now, parse_time};
 pub(super) fn router() -> Router<AppState> {
     Router::new()
         .route("/v1/reports/trial-balance", get(trial_balance))
+        .route("/v1/reports/balance-sheet", get(balance_sheet))
+        .route("/v1/reports/income-statement", get(income_statement))
         .route("/v1/reports/ageing", get(ageing))
+}
+
+/// Per-currency totals as a list of money amounts, each naming its currency.
+fn totals_json(totals: &BTreeMap<Currency, i64>) -> Vec<Value> {
+    totals
+        .iter()
+        .map(|(currency, amount)| json!(MoneyJson::from(Money::from_minor(*amount, *currency))))
+        .collect()
 }
 
 #[derive(Deserialize)]
@@ -87,6 +99,141 @@ async fn trial_balance(
             "rows": rows,
             "totals": totals,
             "balanced": tb.is_balanced(),
+        }),
+    ))
+}
+
+/// `{period_id, time}` describing which moment a report was computed at.
+fn as_of_json(as_of: AsOf) -> Value {
+    match as_of {
+        AsOf::Period(p) => json!({"period_id": p, "time": Value::Null}),
+        AsOf::Time(t) => json!({"period_id": Value::Null, "time": format_time(t)}),
+        AsOf::Now => json!({"period_id": Value::Null, "time": Value::Null}),
+    }
+}
+
+/// One classified statement line.
+fn statement_line(account: String, reference: &str, account_type: &str, amount: Money) -> Value {
+    json!({
+        "account": account,
+        "reference": reference,
+        "type": account_type,
+        "amount": MoneyJson::from(amount),
+    })
+}
+
+fn balance_sheet_line(line: &BalanceSheetLine) -> Value {
+    statement_line(
+        line.account.to_string(),
+        &line.reference,
+        line.account_type.as_str(),
+        Money::from_minor(line.amount, line.currency),
+    )
+}
+
+fn income_statement_line(line: &IncomeStatementLine) -> Value {
+    statement_line(
+        line.account.to_string(),
+        &line.reference,
+        line.account_type.as_str(),
+        Money::from_minor(line.amount, line.currency),
+    )
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct BalanceSheetQuery {
+    period_id: Option<i64>,
+    as_of: Option<String>,
+}
+
+async fn balance_sheet(
+    State(state): State<AppState>,
+    Auth(_caller, _): Auth<ReportsRead>,
+    QueryParams(query): QueryParams<BalanceSheetQuery>,
+) -> ApiResult {
+    let as_of = match (query.period_id, &query.as_of) {
+        (Some(_), Some(_)) => {
+            return Err(ApiError::invalid(
+                "/query",
+                "give period_id or as_of, not both",
+            ));
+        }
+        (Some(period), None) => AsOf::Period(period),
+        (None, Some(text)) => AsOf::Time(parse_time(text, "/query/as_of")?),
+        (None, None) => AsOf::Now,
+    };
+    let mut conn = connection(&state).await?;
+    let bs = mezgeb_engine::balance_sheet(&mut conn, as_of).await?;
+    Ok(json_response(
+        StatusCode::OK,
+        json!({
+            "as_of": as_of_json(as_of),
+            "assets": bs.assets.iter().map(balance_sheet_line).collect::<Vec<_>>(),
+            "liabilities": bs.liabilities.iter().map(balance_sheet_line).collect::<Vec<_>>(),
+            "equity": bs.equity.iter().map(balance_sheet_line).collect::<Vec<_>>(),
+            "net_income": totals_json(&bs.net_income),
+            "totals": {
+                "assets": totals_json(&bs.assets_total()),
+                "liabilities": totals_json(&bs.liabilities_total()),
+                "equity": totals_json(&bs.equity_total()),
+            },
+            "balanced": bs.is_balanced(),
+        }),
+    ))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct IncomeStatementQuery {
+    from_period_id: Option<i64>,
+    to_period_id: Option<i64>,
+    from: Option<String>,
+    to: Option<String>,
+}
+
+async fn income_statement(
+    State(state): State<AppState>,
+    Auth(_caller, _): Auth<ReportsRead>,
+    QueryParams(query): QueryParams<IncomeStatementQuery>,
+) -> ApiResult {
+    let to = match (query.to_period_id, &query.to) {
+        (Some(_), Some(_)) => {
+            return Err(ApiError::invalid(
+                "/query",
+                "give to_period_id or to, not both",
+            ));
+        }
+        (Some(period), None) => AsOf::Period(period),
+        (None, Some(text)) => AsOf::Time(parse_time(text, "/query/to")?),
+        (None, None) => AsOf::Now,
+    };
+    // The window opens at inception unless a start is given.
+    let from = match (query.from_period_id, &query.from) {
+        (Some(_), Some(_)) => {
+            return Err(ApiError::invalid(
+                "/query",
+                "give from_period_id or from, not both",
+            ));
+        }
+        (Some(period), None) => AsOf::Period(period),
+        (None, Some(text)) => AsOf::Time(parse_time(text, "/query/from")?),
+        (None, None) => AsOf::Time(Timestamp::from_micros(0)),
+    };
+    let mut conn = connection(&state).await?;
+    let is = mezgeb_engine::income_statement(&mut conn, from, to).await?;
+    Ok(json_response(
+        StatusCode::OK,
+        json!({
+            "from": as_of_json(from),
+            "to": as_of_json(to),
+            "revenue": is.revenue.iter().map(income_statement_line).collect::<Vec<_>>(),
+            "expenses": is.expenses.iter().map(income_statement_line).collect::<Vec<_>>(),
+            "totals": {
+                "revenue": totals_json(&is.revenue_total()),
+                "expenses": totals_json(&is.expense_total()),
+                "net_income": totals_json(&is.net_income()),
+            },
         }),
     ))
 }
