@@ -4,6 +4,7 @@
 //! mezgeb-cli verify [--full] [--settle-seconds N] [--no-record] [--database-url URL]
 //! mezgeb-cli close-period --next LABEL [--database-url URL]
 //! mezgeb-cli migrate [--database-url URL]
+//! mezgeb-cli ensure-partitions [--months N] [--database-url URL]
 //! mezgeb-cli client create|list|disable|seed ... [--database-url URL]
 //! mezgeb-cli credential issue|list|revoke ... [--database-url URL]
 //! mezgeb-cli offline key|tier|device|check ... [--database-url URL]
@@ -20,6 +21,12 @@
 //!
 //! `migrate` applies the schema migrations that have not run yet. Connect
 //! as `mezgeb_owner`; run it before starting a new version of the service.
+//!
+//! `ensure-partitions` creates the month partitions the partitioned tables
+//! will need, for the current month and `--months` months ahead (3 by
+//! default). It is idempotent: run it on a schedule, monthly, so a partition
+//! always exists before the calendar reaches it (docs/runbooks/maintain-\
+//! partitions.md). Connect as `mezgeb_app`.
 //!
 //! `client` and `credential` manage who may call the ledger: clients, their
 //! credentials and their roles ([`clients`], ADR-0017). Connect as
@@ -55,7 +62,9 @@ mod statement;
 use std::process::ExitCode;
 use std::time::Duration;
 
-use mezgeb_engine::{MIGRATOR, Scope, VerifyOptions, close_period, verify};
+use mezgeb_engine::{
+    MIGRATOR, Scope, VerifyOptions, close_period, ensure_partitions_ahead, verify,
+};
 use sqlx::{Connection, PgConnection};
 
 const USAGE: &str = "usage: mezgeb-cli verify [--full] [--settle-seconds N] [--no-record] \
@@ -63,7 +72,8 @@ const USAGE: &str = "usage: mezgeb-cli verify [--full] [--settle-seconds N] [--n
                      mezgeb-cli verify --chain [--checkpoints DIR] [--database-url URL]\n       \
                      mezgeb-cli close-period --next LABEL [--signing-key FILE | --no-checkpoint] \
                      [--database-url URL]\n       \
-                     mezgeb-cli migrate [--database-url URL]";
+                     mezgeb-cli migrate [--database-url URL]\n       \
+                     mezgeb-cli ensure-partitions [--months N] [--database-url URL]";
 
 /// The parsed `verify` command.
 #[derive(Debug, PartialEq, Eq)]
@@ -93,6 +103,11 @@ enum Command {
         url: Option<String>,
     },
     Migrate {
+        url: Option<String>,
+    },
+    EnsurePartitions {
+        /// Months of lead beyond the current month.
+        months: i32,
         url: Option<String>,
     },
     Client {
@@ -164,6 +179,24 @@ fn parse(args: &[String]) -> Result<Command, String> {
                 }
             }
             Ok(Command::Migrate { url })
+        }
+        Some("ensure-partitions") => {
+            let mut months = 3;
+            let mut url = None;
+            while let Some(arg) = args.next() {
+                match arg.as_str() {
+                    "--months" => {
+                        months = args
+                            .next()
+                            .and_then(|s| s.parse::<i32>().ok())
+                            .filter(|n| *n >= 0)
+                            .ok_or("--months needs a whole number of months (0 or more)")?;
+                    }
+                    "--database-url" => url = Some(database_url(&mut args)?),
+                    other => return Err(format!("unknown argument {other:?}\n{USAGE}")),
+                }
+            }
+            Ok(Command::EnsurePartitions { months, url })
         }
         Some(group @ ("checkpoint" | "key")) => {
             let mut rest = Vec::new();
@@ -364,6 +397,14 @@ async fn run(command: Command) -> Result<bool, String> {
             println!("schema at migration {latest}");
             Ok(true)
         }
+        Command::EnsurePartitions { months, url } => {
+            let mut conn = connect(url).await?;
+            let report = ensure_partitions_ahead(&mut conn, months)
+                .await
+                .map_err(|e| format!("could not ensure partitions: {e}"))?;
+            print!("{report}");
+            Ok(true)
+        }
         Command::Chain { command, url } => match command {
             chain::ChainCommand::Generate { out } => {
                 print!("{}", chain::generate(&out)?);
@@ -535,6 +576,30 @@ mod tests {
     }
 
     #[test]
+    fn parses_ensure_partitions() {
+        assert_eq!(
+            parse(&args(&["ensure-partitions"])),
+            Ok(Command::EnsurePartitions {
+                months: 3,
+                url: None
+            })
+        );
+        assert_eq!(
+            parse(&args(&[
+                "ensure-partitions",
+                "--months",
+                "6",
+                "--database-url",
+                "postgres://x"
+            ])),
+            Ok(Command::EnsurePartitions {
+                months: 6,
+                url: Some("postgres://x".into())
+            })
+        );
+    }
+
+    #[test]
     fn refuses_bad_arguments() {
         assert!(parse(&args(&[])).is_err());
         assert!(parse(&args(&["import"])).is_err());
@@ -549,5 +614,8 @@ mod tests {
             assert!(parse(&args(&["close-period", "--next", "d2"])).is_err());
         }
         assert!(parse(&args(&["migrate", "--down"])).is_err());
+        assert!(parse(&args(&["ensure-partitions", "--months"])).is_err());
+        assert!(parse(&args(&["ensure-partitions", "--months", "lots"])).is_err());
+        assert!(parse(&args(&["ensure-partitions", "--months", "-1"])).is_err());
     }
 }

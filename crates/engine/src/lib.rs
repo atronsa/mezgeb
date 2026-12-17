@@ -21,6 +21,7 @@ mod offline;
 mod offline_exposure;
 mod offline_lifecycle;
 mod offline_receipts;
+pub mod partitions;
 mod periods;
 mod post;
 pub mod recon;
@@ -73,6 +74,9 @@ pub use offline_receipts::{
     IngestResult, OfflineAccounts, OfflineBooks, Parts, PayRequest, ReceiptRecord, RepayRequest,
     ReturnRequest, SettleRequest, Settled, Upload, digest_hex, ingest_receipt, offline_fee_bps,
     set_late_deadline, set_offline_fee, voucher_receipts,
+};
+pub use partitions::{
+    PARTITIONED_TABLES, PartitionMaintenanceReport, TablePartitions, ensure_partitions_ahead,
 };
 pub use periods::{Period, PeriodStatus, all_periods, current_period};
 pub use post::{
