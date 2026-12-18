@@ -57,7 +57,7 @@ pub use close::{
 };
 pub use concurrency::{FaultPoint, Isolation, PostOptions, RetryStats};
 pub use entries::{EntryRecord, entry_record, entry_record_by_key};
-pub use events::{Event, EventPage, MAX_PAGE, events_after};
+pub use events::{Event, EventPage, MAX_PAGE, events_after, prune_outbox};
 pub use fee_revenue::{FeeRevenue, FeeRevenueRow, FeeWindow, fee_revenue};
 pub use holds::{
     CaptureHold, HoldRequest, PlaceHold, all_holds, capture_hold, expire_due_holds, expire_hold,

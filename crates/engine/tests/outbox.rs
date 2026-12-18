@@ -8,11 +8,14 @@
 
 mod support;
 
+use mezgeb_core::Timestamp;
 use mezgeb_core::{
     AccountId, Chart, ClientId, Currency, EntryDraft, EntryId, IdempotencyKey, Ledger, LedgerError,
     Money,
 };
-use mezgeb_engine::{FaultPoint, PgStore, PostOptions, PostRequest, events_after, post_entry_with};
+use mezgeb_engine::{
+    FaultPoint, PgStore, PostOptions, PostRequest, events_after, post_entry_with, prune_outbox,
+};
 use support::{Server, TestResult, uuid7};
 
 const CHART: &str = r#"
@@ -280,6 +283,46 @@ async fn a_rolled_back_posting_leaves_no_event() -> TestResult {
         page.events.is_empty(),
         "a rolled-back posting leaves no event"
     );
+
+    db.drop().await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn retention_prunes_old_events_past_the_horizon() -> TestResult {
+    let Some(server) = Server::from_env()? else {
+        return Ok(());
+    };
+    let db = server.migrated().await?;
+    let (mut store, _client) = setup(&db).await?;
+    for k in 0..3 {
+        store
+            .post(
+                uuid7(6000 + k).parse()?,
+                EntryDraft::default()
+                    .debit(account(BANK)?, etb(10))
+                    .credit(account(ABEBE)?, etb(10)),
+            )
+            .await?;
+    }
+
+    // Pruning runs as the owner (the service role cannot delete). A cutoff
+    // before any event keeps them all; one after every event removes them.
+    let mut owner = db.owner().await?;
+    assert_eq!(
+        prune_outbox(&mut owner, Timestamp::from_micros(0)).await?,
+        0,
+        "nothing older than the epoch"
+    );
+    // 2100-01-01, comfortably after the just-posted events.
+    let far_future = Timestamp::from_micros(4_102_444_800_000_000);
+    assert_eq!(
+        prune_outbox(&mut owner, far_future).await?,
+        3,
+        "every event is older than the far future"
+    );
+    let page = events_after(&mut owner, None, None, 100).await?;
+    assert!(page.events.is_empty(), "the stream is empty after pruning");
 
     db.drop().await?;
     Ok(())

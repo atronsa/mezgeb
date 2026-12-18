@@ -47,6 +47,25 @@ pub struct EventPage {
 /// The largest page [`events_after`] will return, whatever larger `limit` asks.
 pub const MAX_PAGE: i64 = 1000;
 
+/// Deletes events recorded before `cutoff` — the retention horizon (ADR-0026).
+///
+/// Events are not deleted on delivery, so the horizon must be longer than the
+/// slowest supported consumer's lag; a consumer that has not read past the
+/// horizon loses the pruned events. Runs as the owner — the service role cannot
+/// delete (the table is otherwise append-only). Returns how many were removed.
+pub async fn prune_outbox(conn: &mut PgConnection, cutoff: Timestamp) -> Result<u64, LedgerError> {
+    let deleted = sqlx::query(
+        "DELETE FROM outbox
+          WHERE recorded_at < timestamptz 'epoch' + $1::bigint * interval '1 microsecond'",
+    )
+    .bind(cutoff.as_micros())
+    .execute(&mut *conn)
+    .await
+    .map_err(db)?
+    .rows_affected();
+    Ok(deleted)
+}
+
 /// Events with cursor greater than `after` (or from the start when `None`), in
 /// commit order, up to `limit` (clamped to [`MAX_PAGE`]). With `account`, only
 /// events that touched it — still in the one global order, so per-account
