@@ -40,6 +40,8 @@ tags:
     description: "Refunds capped by the original, and disputes (ADR-0015)."
   - name: "Entries"
     description: "Reading posted entries."
+  - name: "Events"
+    description: "The client event stream: a pull cursor over the transactional outbox (ADR-0026)."
   - name: "Corrections"
     description: "Reversals, and maker-checker adjustments (operator only)."
   - name: "Holds"
@@ -3362,6 +3364,47 @@ paths:
               examples:
                 no_open_period:
                   $ref: "#/components/examples/error-no_open_period"
+  /v1/events:
+    get:
+      operationId: "listEvents"
+      tags:
+        - "Events"
+      summary: "Read the event stream"
+      description: "Ledger events in commit order, after the `after` cursor (omit to start at the beginning), up to `limit`, with the `next_cursor` to resume from. Optionally only events that touched one `account`, still in commit order. Delivery is at-least-once: an event may be seen more than once, so deduplicate on `event_id`."
+      security:
+        - oauth2:
+            - "entries:read"
+      responses:
+        "200":
+          description: "OK"
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/EventPage"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthenticated"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "429":
+          $ref: "#/components/responses/RateLimited"
+        "500":
+          $ref: "#/components/responses/InternalError"
+      parameters:
+        - name: "after"
+          in: "query"
+          description: "Return events with a cursor greater than this; omit to start from the beginning."
+          schema:
+            type: "integer"
+            format: "int64"
+            minimum: 0
+        - name: "account"
+          in: "query"
+          description: "Only events that touched this account."
+          schema:
+            $ref: "#/components/schemas/AccountId"
+        - $ref: "#/components/parameters/Limit"
   /v1/reports/trial-balance:
     get:
       operationId: "getTrialBalance"
@@ -5647,6 +5690,64 @@ components:
             $ref: "#/components/schemas/LedgerLine"
         next_cursor:
           $ref: "#/components/schemas/NextCursor"
+    Event:
+      type: "object"
+      additionalProperties: false
+      required:
+        - "cursor"
+        - "event_id"
+        - "type"
+        - "entry"
+        - "chain_position"
+        - "accounts"
+        - "recorded_at"
+        - "payload"
+      properties:
+        cursor:
+          type: "integer"
+          format: "int64"
+          description: "This event's position in commit order; pass as `after` to resume after it."
+        event_id:
+          type: "string"
+          format: "uuid"
+          description: "A stable id for the event; deduplicate on it, since delivery is at-least-once."
+        type:
+          type: "string"
+          description: "The event type: `posted`, `reversed`, `refunded` or `adjusted`."
+        entry:
+          $ref: "#/components/schemas/EntryId"
+        chain_position:
+          type: "integer"
+          format: "int64"
+          description: "The hash-chain position of the entry this event reports."
+        accounts:
+          type: "array"
+          description: "The accounts the entry touched."
+          items:
+            $ref: "#/components/schemas/AccountId"
+        recorded_at:
+          type: "string"
+          format: "date-time"
+        payload:
+          type: "object"
+          description: "The event body: the entry's kind, sequence, lines and metadata."
+    EventPage:
+      type: "object"
+      additionalProperties: false
+      required:
+        - "items"
+        - "next_cursor"
+      properties:
+        items:
+          type: "array"
+          items:
+            $ref: "#/components/schemas/Event"
+        next_cursor:
+          type:
+            - "integer"
+            - "null"
+          format: "int64"
+          description: "Pass as `after` for the next page; `null` at the end of the stream."
     Template:
       type: "object"
       additionalProperties: false

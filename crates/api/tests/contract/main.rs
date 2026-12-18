@@ -40,6 +40,7 @@ mod accounts;
 mod audit;
 mod corrections;
 mod entries;
+mod events;
 mod holds;
 mod oauth;
 mod offline;
@@ -89,6 +90,7 @@ async fn every_operation_meets_the_contract() -> Result<(), BoxError> {
     let posted = operations::every_template(&api, &wallets).await?;
     operations::refusals(&api, &wallets).await?;
     entries::lookups(&api, &posted).await?;
+    events::stream(&api).await?;
     corrections::reversals_and_adjustments(&api, &posted).await?;
     holds::lifecycle(&api).await?;
     accounts::status_balance_and_history(&api, &wallets).await?;
@@ -106,7 +108,7 @@ async fn every_operation_meets_the_contract() -> Result<(), BoxError> {
         uncovered.is_empty(),
         "operations no test called: {uncovered:?}"
     );
-    assert_eq!(contract.operation_count(), 68, "operations in the contract");
+    assert_eq!(contract.operation_count(), 69, "operations in the contract");
     server.finish().await.map_err(|e| e.to_string())?;
     Ok(())
 }
