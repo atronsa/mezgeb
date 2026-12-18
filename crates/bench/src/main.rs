@@ -70,6 +70,14 @@
 //! verifications are clean and identical, and the durations are recorded. See
 //! `rehearse.rs`.
 //!
+//! **`--chaos`** instead runs the step 3.06 event-outbox zero-loss harness
+//! (acceptance §7): it (re)creates a fresh database (`--chaos-db`, default
+//! `mezgeb_chaos`), posts `--entries` entries across `--workers` workers all
+//! crediting one hot account (so every posting contends on it and the hash-chain
+//! head), then drains the whole event stream by cursor and checks that every
+//! committed entry has exactly one event, in gap-free commit order — no event
+//! lost. At `--entries 1000000` it is the million-event run. See `chaos.rs`.
+//!
 //! The URL is a superuser's, used to create and drop the databases. The
 //! roles from `db/init` must exist, with passwords equal to their names.
 
@@ -90,6 +98,7 @@ use sqlx::{Connection, Executor, PgConnection, PgPool};
 use uuid::Uuid;
 
 mod batch;
+mod chaos;
 mod coordinator;
 mod load;
 mod realistic;
@@ -127,6 +136,14 @@ name = "Merchants"
 type = "liability"
 kind = "control"
 prefix = "mer"
+status = "active"
+
+[[accounts]]
+code = 1020
+name = "Teller floats"
+type = "asset"
+kind = "control"
+prefix = "till"
 status = "active"
 "#;
 
@@ -251,6 +268,8 @@ pub(crate) struct Config {
     /// §5) instead of a benchmark: measure posting p99 with and without a
     /// concurrent report suite and judge the regression. Needs `--rate`. See
     /// `reports.rs`.
+    pub(crate) chaos: bool,
+    pub(crate) chaos_db: String,
     pub(crate) reports: bool,
     /// Reports-under-load: how many concurrent reporter loops run in the
     /// second phase.
@@ -292,6 +311,8 @@ fn parse(args: &[String]) -> Result<Config> {
         load: false,
         load_entries: 1_000_000,
         load_db: "mezgeb_load".to_owned(),
+        chaos: false,
+        chaos_db: "mezgeb_chaos".to_owned(),
         rehearse: false,
         rehearse_db: "mezgeb_rehearsal".to_owned(),
         rehearse_months: 12,
@@ -325,6 +346,10 @@ fn parse(args: &[String]) -> Result<Config> {
             config.rehearse = true;
             continue;
         }
+        if flag == "--chaos" {
+            config.chaos = true;
+            continue;
+        }
         let value = args.next().ok_or(format!("{flag} needs a value"))?;
         match flag.as_str() {
             "--database-url" => config.database_url = value.clone(),
@@ -348,6 +373,7 @@ fn parse(args: &[String]) -> Result<Config> {
             "--metrics-out" => config.metrics_out = Some(value.clone()),
             "--entries" => config.load_entries = value.parse()?,
             "--load-db" => config.load_db = value.clone(),
+            "--chaos-db" => config.chaos_db = value.clone(),
             "--rehearse-db" => config.rehearse_db = value.clone(),
             "--rehearse-months" => config.rehearse_months = value.parse()?,
             "--batch" => config.batch = value.parse()?,
@@ -410,6 +436,14 @@ fn parse(args: &[String]) -> Result<Config> {
             return Err("--rehearse-months must be at least 1".into());
         }
     }
+    if config.chaos {
+        if config.load_entries == 0 {
+            return Err("--entries must be at least 1".into());
+        }
+        if config.chaos_db.is_empty() {
+            return Err("--chaos-db must not be empty".into());
+        }
+    }
     if config.batch == 1 {
         return Err("--batch must be at least 2 (it is the batched phase's size)".into());
     }
@@ -450,7 +484,7 @@ pub(crate) fn bank() -> Result<AccountId> {
     Ok(uuid7(1).parse()?)
 }
 
-fn hot() -> Result<AccountId> {
+pub(crate) fn hot() -> Result<AccountId> {
     Ok(uuid7(2).parse()?)
 }
 
@@ -890,6 +924,9 @@ async fn run(config: Config) -> Result<bool> {
     }
     if config.rehearse {
         return rehearse::run(config).await;
+    }
+    if config.chaos {
+        return chaos::run(config).await;
     }
     if config.batch > 0 {
         return batch::run(config).await;
