@@ -22,7 +22,7 @@ use mezgeb_core::chain::{
     ChainAudit, ChainEntry, ChainHash, GENESIS, audit_hash, checkpoint_message, entry_hash, hex,
     receipt_message,
 };
-use mezgeb_core::{ClientId, EntryId, LedgerError, PostedEntry, Timestamp};
+use mezgeb_core::{ClientId, EntryId, EntryKind, LedgerError, PostedEntry, Side, Timestamp};
 use sqlx::postgres::PgRow;
 use sqlx::{Acquire, PgConnection, Row};
 use uuid::Uuid;
@@ -129,6 +129,7 @@ pub(crate) async fn append_entry(
     .await
     .map_err(db)?;
     move_head(conn, "entries", position, &hash).await?;
+    write_outbox(conn, entry, position, assigned.recorded_at).await?;
     Ok(Receipt {
         position,
         entry: entry.id(),
@@ -137,6 +138,77 @@ pub(crate) async fn append_entry(
         key_id: signed.as_ref().map(|(k, _)| k.clone()),
         signature: signed.map(|(_, s)| s),
     })
+}
+
+/// The client-facing event type for an entry's kind (ADR-0026). Specific flows
+/// (a hold release, a receipt settlement, a conflict resolution) may refine this
+/// from the entry's metadata in a later increment; the kind is the base type.
+const fn event_type_for(kind: EntryKind) -> &'static str {
+    match kind {
+        EntryKind::Standard => "posted",
+        EntryKind::Reversal => "reversed",
+        EntryKind::Refund => "refunded",
+        EntryKind::Adjustment => "adjusted",
+    }
+}
+
+/// Writes the entry's client-facing event to the outbox (ADR-0026), in the
+/// posting transaction and under the `entries` chain-head lock that
+/// [`append_entry`] already holds. Because that lock is held until commit, the
+/// outbox IDENTITY id — the delivery cursor — is assigned in commit order, so a
+/// reader advancing `WHERE id > cursor ORDER BY id` can never skip a
+/// late-committing lower id. One row per committed entry, atomic with it.
+async fn write_outbox(
+    conn: &mut PgConnection,
+    entry: &PostedEntry,
+    position: u64,
+    recorded_at: Timestamp,
+) -> Result<(), LedgerError> {
+    let mut account_ids: Vec<Uuid> = entry
+        .lines()
+        .iter()
+        .map(|l| l.account().as_uuid())
+        .collect();
+    account_ids.sort_unstable();
+    account_ids.dedup();
+    let lines: Vec<serde_json::Value> = entry
+        .lines()
+        .iter()
+        .map(|l| {
+            serde_json::json!({
+                "account": l.account().as_uuid(),
+                "side": match l.side() { Side::Debit => "debit", Side::Credit => "credit" },
+                "amount": l.amount().amount(),
+                "currency": l.amount().currency().code(),
+            })
+        })
+        .collect();
+    let payload = serde_json::json!({
+        "entry_id": entry.id().as_uuid(),
+        "sequence": entry.sequence(),
+        "kind": entry.kind().as_str(),
+        "reverses": entry.reverses().map(EntryId::as_uuid),
+        "refunds": entry.refunds().map(EntryId::as_uuid),
+        "metadata": entry.metadata(),
+        "lines": lines,
+    });
+    let payload = serde_json::to_string(&payload).map_err(storage)?;
+    sqlx::query(
+        "INSERT INTO outbox
+             (event_id, event_type, entry_id, chain_position, account_ids, payload, recorded_at)
+         VALUES (uuidv7(), $1, $2, $3, $4, $5::jsonb,
+                 timestamptz 'epoch' + $6::bigint * interval '1 microsecond')",
+    )
+    .bind(event_type_for(entry.kind()))
+    .bind(entry.id().as_uuid())
+    .bind(i64::try_from(position).map_err(storage)?)
+    .bind(&account_ids)
+    .bind(&payload)
+    .bind(recorded_at.as_micros())
+    .execute(&mut *conn)
+    .await
+    .map_err(db)?;
+    Ok(())
 }
 
 fn receipt_from_row(row: &PgRow) -> Result<Receipt, LedgerError> {

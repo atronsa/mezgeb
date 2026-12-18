@@ -295,6 +295,29 @@ Silent changes by someone with full database access are made detectable
 The cost: postings serialise on the `entries` head from their last step to
 their commit (see [What one posting costs](#what-one-posting-costs)).
 
+## Events outbox
+
+Clients learn of ledger events by pulling a cursor, not by a broker
+(ADR-0026, migration 0024, step 3.06).
+
+- **One row per entry, atomic with it.** The posting writes its event to
+  `outbox` in the same transaction, during the chain append, while the
+  `entries` head is held. The event exists if and only if the entry
+  committed — no dual-write, so no lost or duplicated event across a crash.
+- **The cursor is commit-ordered.** `outbox.id` is an `IDENTITY`; because it
+  is assigned under the chain-head lock (held to commit), ids are handed out
+  in commit order. A reader doing `WHERE id > cursor ORDER BY id` therefore
+  never skips a late-committing lower id, and gaps from rolled-back
+  transactions are harmless. `chain_position` records the entry's chain link
+  for an audit cross-check.
+- **Per-account filter.** `account_ids` holds the accounts the entry touched,
+  with a GIN index, so events for one account are returned in the one global
+  commit order.
+- **At-least-once.** Events are not deleted on delivery; a retention job
+  prunes old ones past a bounded horizon. `event_id` is a stable id for
+  consumers to deduplicate on. Reads run under `mezgeb_readonly`.
+- **Append-only.** An event never changes once written (`mezgeb_reject_change`).
+
 ## Offline devices and vouchers
 
 Payer devices and the vouchers that reserve their offline spending
@@ -463,6 +486,12 @@ each line, and each run checks the whole entry: 3 times for a 2-line
 entry, 5 times for a 4-line one. Each run is cheap (about 0.03 ms), but
 the work grows with the number of lines. Checking once per entry is a
 possible optimisation for step 3.01.
+
+**Since this baseline**, two writes were added under the `entries`
+chain-head lock: the chain append (2.09 — lock the head, insert the link,
+move the head) and the events outbox (3.06 — one `INSERT` into `outbox`).
+Both commit with the entry; neither adds a serialization point beyond the
+chain head already described above.
 
 **On a hot account, the time is in the lock queue, not the work.** With
 16 connections posting to one account, the lock `SELECT` took 40–45 ms
