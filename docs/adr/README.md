@@ -37,6 +37,7 @@ back to the reason it exists.
 | [0023](0023-hot-account-contention.md) | Hot-account contention: shard write-hot internal aggregate accounts, summed for reporting — not deferred application; gated on reference-hardware T1 evidence | Roadmap 3.03; ADR-0022, ADR-0012; INV-6, INV-8 | Proposed |
 | [0024](0024-monthly-partitioning-and-global-keys.md) | Monthly range partitioning of the journal and audit tables, with global uniqueness held in non-partitioned key tables | Roadmap 3.04; ADR-0008, ADR-0018, ADR-0006; INV-9, INV-11, INV-12, INV-13, INV-14 | Proposed |
 | [0025](0025-reporting-from-snapshots-and-read-replica.md) | Reports are served from period snapshots plus bounded deltas on the primary under the read-only role; a read replica is deferred until measured need | Roadmap 3.05; ADR-0012, ADR-0016, ADR-0001; INV-2, INV-6, INV-10 | Proposed |
+| [0026](0026-transactional-outbox-and-event-cursor.md) | Client events are a transactional outbox written under the chain-head lock and read through a commit-ordered cursor API; no message broker | Roadmap 3.06; ADR-0018, ADR-0022, ADR-0001; INV-11, INV-12 | Proposed |
 
 Every question in [architecture §5](../architecture.md#5-the-ten-architectural-questions)
 maps to at least one ADR.
