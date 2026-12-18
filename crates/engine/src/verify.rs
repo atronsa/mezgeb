@@ -25,6 +25,11 @@ pub struct IntegrityReport {
     /// composite foreign key that enforced this moved to the entry_ids registry
     /// as a simple key, so the agreement is re-checked here (ADR-0024 addendum).
     pub idempotency_entry_mismatches: i64,
+    /// Logical accounts (one `(code, sub_account)` reference) whose physical
+    /// shard rows are structurally broken: they disagree on an immutable
+    /// attribute, or the shards are not the contiguous set `0..N` with a shard 0
+    /// (ADR-0023). A non-sharded account is a set of one and always passes.
+    pub sharded_account_inconsistencies: i64,
 }
 
 impl IntegrityReport {
@@ -91,6 +96,26 @@ pub async fn integrity_report(conn: &mut PgConnection) -> Result<IntegrityReport
     )
     .fetch_one(&mut *conn)
     .await?;
+    // ADR-0023: the shards of one logical account must agree on their immutable
+    // attributes and form the contiguous set 0..N with a shard 0. Per-shard
+    // INV-5/INV-6 and the per-currency INV-2 balance already hold for each shard
+    // and across their sum, so no sharding-specific total check is needed here;
+    // this is the structural integrity of the shard set itself.
+    let sharded_account_inconsistencies = sqlx::query_scalar(
+        "SELECT count(*) FROM (
+             SELECT code, sub_account
+               FROM accounts
+              GROUP BY code, sub_account
+             HAVING count(DISTINCT account_type) > 1
+                 OR count(DISTINCT currency) > 1
+                 OR count(DISTINCT name) > 1
+                 OR count(DISTINCT allow_negative) > 1
+                 OR min(shard) <> 0
+                 OR max(shard) <> count(*) - 1
+         ) broken",
+    )
+    .fetch_one(&mut *conn)
+    .await?;
     Ok(IntegrityReport {
         entries_without_lines,
         unbalanced_entries,
@@ -98,5 +123,6 @@ pub async fn integrity_report(conn: &mut PgConnection) -> Result<IntegrityReport
         unbalanced_currencies,
         reversal_claim_mismatches,
         idempotency_entry_mismatches,
+        sharded_account_inconsistencies,
     })
 }
