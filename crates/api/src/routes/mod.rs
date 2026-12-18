@@ -15,6 +15,7 @@ mod audit;
 mod common;
 mod corrections;
 mod entries;
+mod events;
 mod holds;
 mod oauth;
 mod offline;
@@ -30,6 +31,7 @@ pub fn routes() -> Router<AppState> {
         .merge(templates::router())
         .merge(operations::router())
         .merge(entries::router())
+        .merge(events::router())
         .merge(corrections::router())
         .merge(holds::router())
         .merge(periods::router())
