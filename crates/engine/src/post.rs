@@ -95,12 +95,108 @@ pub async fn post_entry(
     post_entry_with(conn, request, &PostOptions::default()).await
 }
 
+/// A stable, non-negative 63-bit hash of an entry id, for choosing a shard
+/// without shared state (ADR-0023): `shard = hash(entry_id) mod N`. Folding the
+/// two halves of the uuid together mixes the version/variant bits of a v7 id
+/// into the result, so the choice does not cluster.
+fn shard_hash(entry_id: EntryId) -> i64 {
+    let bits = entry_id.as_uuid().as_u128();
+    let folded = (bits ^ (bits >> 64)) as u64;
+    (folded & 0x7fff_ffff_ffff_ffff) as i64
+}
+
+/// Spreads a sharded account's **credits** across its shards (ADR-0023). For
+/// each line that credits shard 0 of an account with more than one shard, the
+/// line's account is remapped to shard `hash(entry_id) mod N`; every other line
+/// is left exactly as it is. Returns `None` when nothing is remapped — the only
+/// case today, since no chart marks an account shardable, so the ordinary
+/// posting path is unchanged (one extra set query, no rewrite).
+///
+/// Debits are never rerouted: a debit sent to a lightly-credited shard would
+/// need the non-negative floor evaluated across the summed logical balance, and
+/// that logical floor (INV-8 for a sharded account) is the one genuine semantic
+/// change — gated on the reference-hardware run (ADR-0023), not done here. A
+/// reversal's or refund's lines already name a concrete shard (shard &gt; 0), so
+/// the `shard = 0` guard leaves them untouched.
+async fn route_sharded_credits(
+    conn: &mut PgConnection,
+    entry_id: EntryId,
+    lines: &[LineDraft],
+) -> Result<Option<Vec<LineDraft>>, LedgerError> {
+    if lines.is_empty() {
+        return Ok(None);
+    }
+    let ords: Vec<i32> = (0..lines.len())
+        .map(|n| i32::try_from(n).map_err(storage))
+        .collect::<Result<_, _>>()?;
+    let ids: Vec<Uuid> = lines.iter().map(|l| l.account.as_uuid()).collect();
+    let credits: Vec<bool> = lines.iter().map(|l| l.side == Side::Credit).collect();
+    // One set query: a row comes back only for a line that actually moves to
+    // another shard, so a chart with no sharded account returns nothing and the
+    // draft is used unchanged.
+    let remaps = sqlx::query(
+        "SELECT t.ord AS ord,
+                (SELECT s.id FROM accounts s
+                  WHERE s.code = a.code
+                    AND s.sub_account IS NOT DISTINCT FROM a.sub_account
+                    AND s.shard = ($4::bigint % cnt.n)) AS routed
+           FROM UNNEST($1::int4[], $2::uuid[], $3::bool[]) AS t(ord, acct, is_credit)
+           JOIN accounts a ON a.id = t.acct
+           CROSS JOIN LATERAL (
+                SELECT count(*)::bigint AS n FROM accounts c
+                 WHERE c.code = a.code AND c.sub_account IS NOT DISTINCT FROM a.sub_account
+           ) cnt
+          WHERE t.is_credit AND a.shard = 0 AND cnt.n > 1",
+    )
+    .bind(&ords)
+    .bind(&ids)
+    .bind(&credits)
+    .bind(shard_hash(entry_id))
+    .fetch_all(&mut *conn)
+    .await
+    .map_err(db)?;
+    if remaps.is_empty() {
+        return Ok(None);
+    }
+    let mut routed = lines.to_vec();
+    for row in &remaps {
+        let ord: i32 = row.try_get("ord").map_err(db)?;
+        let id = crate::rows::account_id(row.try_get("routed").map_err(db)?)?;
+        let line = routed
+            .get_mut(usize::try_from(ord).map_err(storage)?)
+            .ok_or_else(|| storage("shard routing returned an out-of-range line"))?;
+        line.account = id;
+    }
+    Ok(Some(routed))
+}
+
+/// Rewrites a request's draft so its sharded-account credits land on the chosen
+/// shards (see [`route_sharded_credits`]). A no-op when nothing is sharded.
+async fn route_request(
+    conn: &mut PgConnection,
+    request: PostRequest,
+) -> Result<PostRequest, LedgerError> {
+    match route_sharded_credits(conn, request.entry_id, &request.draft.lines).await? {
+        Some(lines) => {
+            let mut routed = request;
+            routed.draft.lines = lines;
+            Ok(routed)
+        }
+        None => Ok(request),
+    }
+}
+
 /// [`post_entry`] with explicit concurrency options.
 pub async fn post_entry_with(
     conn: &mut PgConnection,
     request: PostRequest,
     options: &PostOptions,
 ) -> Result<PostedEntry, LedgerError> {
+    // Choose shards for any sharded-account credits before the retry loop, so
+    // the locked rows and the written lines are the shards, not shard 0. The
+    // choice is by entry id, so it is the same on every retry. A no-op unless a
+    // chart marks an account shardable (ADR-0023).
+    let request = route_request(conn, request).await?;
     let mut attempt = 1;
     loop {
         let result = async {
@@ -202,6 +298,15 @@ pub async fn post_batch(
     options: &PostOptions,
 ) -> Result<Vec<Result<PostedEntry, LedgerError>>, LedgerError> {
     let mut tx = options.begin(conn).await?;
+
+    // Choose shards for any sharded-account credits before the lock set is
+    // built, so the up-front ascending lock covers the shards actually written
+    // (ADR-0023). A no-op unless a chart marks an account shardable.
+    let mut routed_requests = Vec::with_capacity(requests.len());
+    for request in requests {
+        routed_requests.push(route_request(&mut tx, request.clone()).await?);
+    }
+    let requests = &routed_requests[..];
 
     // Lock every account the batch will touch, once, in ascending id order
     // (ADR-0007), before any entry runs. A batch holds each entry's account

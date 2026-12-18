@@ -7,10 +7,25 @@
 mod common;
 mod support;
 
-use mezgeb_core::{AccountId, Chart, ClientId, Ledger};
+use mezgeb_core::{AccountId, Chart, ClientId, Currency, EntryDraft, EntryId, Ledger, Money};
 use mezgeb_engine::{PgStore, account_by_reference};
 use sqlx::{PgConnection, Row};
 use support::{Server, TestResult, uuid7};
+use uuid::Uuid;
+
+fn etb(amount: i64) -> Money {
+    Money::from_minor(amount, Currency::ETB)
+}
+
+/// The shard a credit with this entry id routes to, over `n` shards. Mirrors
+/// the engine's `shard_hash`, so the test pins the routing rule rather than
+/// assuming an even spread.
+fn expected_shard(raw: &str, n: i64) -> i16 {
+    let bits = raw.parse::<Uuid>().expect("uuid").as_u128();
+    let folded = (bits ^ (bits >> 64)) as u64;
+    let hash = (folded & 0x7fff_ffff_ffff_ffff) as i64;
+    (hash % n) as i16
+}
 
 const CHART: &str = r#"
 name = "Sharding chart"
@@ -104,6 +119,70 @@ async fn a_shardable_account_opens_its_shards() -> TestResult {
         .await?
         .ok_or("4010 resolves")?;
     assert_eq!(resolved.id(), fee, "account_by_reference gives shard 0");
+
+    db.drop().await?;
+    Ok(())
+}
+
+/// Crediting a sharded account spreads the credits across its shards by
+/// hash(entry_id) mod N, each shard carrying its own running total; the shards
+/// sum to the whole amount credited, and debits are untouched.
+#[tokio::test]
+async fn credits_to_a_sharded_account_spread_across_shards() -> TestResult {
+    let Some(server) = Server::from_env()? else {
+        return Ok(());
+    };
+    let db = server.migrated().await?;
+    let client: ClientId = uuid7(0xc11e).parse()?;
+    let mut store = PgStore::new(db.app_pool().await?, client);
+    let chart = Chart::from_toml(CHART)?;
+
+    let fee: AccountId = uuid7(1).parse()?; // 4010, shards = 4
+    store.open_account(fee, &chart, "4010").await?;
+    let bank: AccountId = uuid7(2).parse()?; // 1010
+    store.open_account(bank, &chart, "1010").await?;
+
+    // Twelve payments, each recognising a fee: debit bank (asset), credit fee
+    // revenue. The credit targets shard 0 (what resolution returns); routing
+    // sends it to its shard. Tally what each shard should receive.
+    const N: i64 = 4;
+    const ENTRIES: u64 = 12;
+    const AMOUNT: i64 = 100;
+    let mut expected = vec![0i64; N as usize];
+    for k in 0..ENTRIES {
+        let raw = uuid7(2000 + k);
+        let entry: EntryId = raw.parse()?;
+        expected[expected_shard(&raw, N) as usize] += AMOUNT;
+        store
+            .post(
+                entry,
+                EntryDraft::default()
+                    .debit(bank, etb(AMOUNT))
+                    .credit(fee, etb(AMOUNT)),
+            )
+            .await?;
+    }
+
+    let mut conn = db.app().await?;
+    let rows = shard_rows(&mut conn, 4010).await?;
+    // Each shard's credits match the routing tally; none was debited.
+    let credits: Vec<i64> = rows.iter().map(|(_, _, c)| *c).collect();
+    assert_eq!(credits, expected, "credits land on the hashed shards");
+    assert!(
+        rows.iter().all(|(_, d, _)| *d == 0),
+        "a credit never debits a shard"
+    );
+    // The spread is real (more than one shard used) and the shards sum to the
+    // whole fee credited.
+    assert!(
+        credits.iter().filter(|c| **c > 0).count() > 1,
+        "credits actually spread across shards: {credits:?}"
+    );
+    assert_eq!(
+        credits.iter().sum::<i64>(),
+        AMOUNT * ENTRIES as i64,
+        "the shards sum to every fee credited"
+    );
 
     db.drop().await?;
     Ok(())

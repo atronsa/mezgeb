@@ -143,10 +143,12 @@ pub(crate) async fn open_extra_shards(
     let code = i16::try_from(account.code().value()).map_err(storage)?;
     for shard in 1..shards {
         sqlx::query(
+            // uuidv7 (PostgreSQL 18): account ids are v7, like every other
+            // ledger id, so the row validates when it is later read back.
             "INSERT INTO accounts
                  (id, code, sub_account, name, account_type, currency, status,
                   allow_negative, shard)
-             VALUES (gen_random_uuid(), $1, $2, $3, $4, $5, $6, $7, $8)",
+             VALUES (uuidv7(), $1, $2, $3, $4, $5, $6, $7, $8)",
         )
         .bind(code)
         .bind(account.sub_account())
