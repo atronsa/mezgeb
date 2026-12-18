@@ -8,7 +8,9 @@ mod common;
 mod support;
 
 use mezgeb_core::{AccountId, Chart, ClientId, Currency, EntryDraft, EntryId, Ledger, Money};
-use mezgeb_engine::{AsOf, PgStore, account_by_reference, balance_sheet, trial_balance};
+use mezgeb_engine::{
+    AsOf, PgStore, account_by_reference, balance_sheet, integrity_report, trial_balance,
+};
 use sqlx::{PgConnection, Row};
 use support::{Server, TestResult, uuid7};
 use uuid::Uuid;
@@ -208,6 +210,51 @@ async fn credits_to_a_sharded_account_spread_across_shards() -> TestResult {
     assert!(
         bs.is_balanced(),
         "the balance sheet balances with a sharded account"
+    );
+
+    db.drop().await?;
+    Ok(())
+}
+
+/// The verifier accepts a well-formed shard set and catches a broken one: the
+/// shards of a reference must be the contiguous set 0..N. (The per-shard total
+/// and per-currency balance checks already hold, since a shard is an ordinary
+/// account.)
+#[tokio::test]
+async fn the_verifier_checks_shard_set_integrity() -> TestResult {
+    let Some(server) = Server::from_env()? else {
+        return Ok(());
+    };
+    let db = server.migrated().await?;
+    let client: ClientId = uuid7(0xc11e).parse()?;
+    let mut store = PgStore::new(db.app_pool().await?, client);
+    let chart = Chart::from_toml(CHART)?;
+    store
+        .open_account(uuid7(1).parse()?, &chart, "4010")
+        .await?; // shards = 4
+    store
+        .open_account(uuid7(2).parse()?, &chart, "1010")
+        .await?;
+
+    let mut conn = db.owner().await?;
+    let clean = integrity_report(&mut conn).await?;
+    assert!(
+        clean.is_clean(),
+        "a well-formed shard set verifies: {clean:?}"
+    );
+    assert_eq!(clean.sharded_account_inconsistencies, 0);
+
+    // Punch a gap in the shard set: a stray shard 9 with no 4..8 behind it.
+    sqlx::query(
+        "INSERT INTO accounts (id, code, name, account_type, currency, shard)
+         VALUES (uuidv7(), 4010, 'Payment fee revenue', 'revenue', 'ETB', 9)",
+    )
+    .execute(&mut conn)
+    .await?;
+    let broken = integrity_report(&mut conn).await?;
+    assert_eq!(
+        broken.sharded_account_inconsistencies, 1,
+        "a non-contiguous shard set is caught: {broken:?}"
     );
 
     db.drop().await?;
