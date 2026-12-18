@@ -119,6 +119,13 @@ fn trial_balance_row(row: &PgRow) -> Result<TrialBalanceRow, LedgerError> {
 }
 
 /// The trial balance as of `as_of`.
+///
+/// A sharded account (ADR-0023) is presented as **one logical line**: its shards
+/// are grouped by `(code, sub_account)`, their debit and credit totals summed,
+/// and the line carries the shard-0 row's identity and reference. So the trial
+/// balance, and the balance sheet and income statement built on it, are
+/// unchanged by sharding (roadmap §5), and an unsharded account (one shard) is
+/// a group of one — byte-identical to before.
 pub async fn trial_balance(
     conn: &mut PgConnection,
     as_of: AsOf,
@@ -132,9 +139,17 @@ pub async fn trial_balance(
     let rows = match as_of {
         AsOf::Now => {
             sqlx::query(sqlx::AssertSqlSafe(format!(
-                "SELECT {columns}, a.debits_total AS debits, a.credits_total AS credits
-                   FROM accounts a
-                  WHERE a.debits_total > 0 OR a.credits_total > 0 {order}"
+                "SELECT {columns}, agg.debits, agg.credits
+                   FROM (SELECT code, sub_account,
+                                sum(debits_total)::bigint AS debits,
+                                sum(credits_total)::bigint AS credits
+                           FROM accounts
+                          GROUP BY code, sub_account
+                         HAVING sum(debits_total) > 0 OR sum(credits_total) > 0) agg
+                   JOIN accounts a ON a.code = agg.code
+                                  AND a.sub_account IS NOT DISTINCT FROM agg.sub_account
+                                  AND a.shard = 0
+                  {order}"
             )))
             .fetch_all(&mut *conn)
             .await
@@ -150,10 +165,18 @@ pub async fn trial_balance(
                 return Err(LedgerError::PeriodNotClosed(period));
             }
             sqlx::query(sqlx::AssertSqlSafe(format!(
-                "SELECT {columns}, s.debits_total AS debits, s.credits_total AS credits
-                   FROM period_snapshots s JOIN accounts a ON a.id = s.account_id
-                  WHERE s.period_id = $1
-                    AND (s.debits_total > 0 OR s.credits_total > 0) {order}"
+                "SELECT {columns}, agg.debits, agg.credits
+                   FROM (SELECT acc.code, acc.sub_account,
+                                sum(s.debits_total)::bigint AS debits,
+                                sum(s.credits_total)::bigint AS credits
+                           FROM period_snapshots s JOIN accounts acc ON acc.id = s.account_id
+                          WHERE s.period_id = $1
+                          GROUP BY acc.code, acc.sub_account
+                         HAVING sum(s.debits_total) > 0 OR sum(s.credits_total) > 0) agg
+                   JOIN accounts a ON a.code = agg.code
+                                  AND a.sub_account IS NOT DISTINCT FROM agg.sub_account
+                                  AND a.shard = 0
+                  {order}"
             )))
             .bind(period)
             .fetch_all(&mut *conn)
@@ -161,16 +184,20 @@ pub async fn trial_balance(
         }
         AsOf::Time(time) => {
             sqlx::query(sqlx::AssertSqlSafe(format!(
-                "SELECT {columns}, t.debits, t.credits
-                   FROM accounts a
-                   JOIN (SELECT l.account_id,
+                "SELECT {columns}, agg.debits, agg.credits
+                   FROM (SELECT acc.code, acc.sub_account,
                                 coalesce(sum(l.amount) FILTER (WHERE l.side = 'debit'), 0)::bigint
                                     AS debits,
                                 coalesce(sum(l.amount) FILTER (WHERE l.side = 'credit'), 0)::bigint
                                     AS credits
-                           FROM journal_lines l JOIN journal_entries e ON e.id = l.entry_id
+                           FROM journal_lines l
+                           JOIN journal_entries e ON e.id = l.entry_id
+                           JOIN accounts acc ON acc.id = l.account_id
                           WHERE e.recorded_time <= {AT}
-                          GROUP BY l.account_id) t ON t.account_id = a.id
+                          GROUP BY acc.code, acc.sub_account) agg
+                   JOIN accounts a ON a.code = agg.code
+                                  AND a.sub_account IS NOT DISTINCT FROM agg.sub_account
+                                  AND a.shard = 0
                   {order}"
             )))
             .bind(micros_param(time))
