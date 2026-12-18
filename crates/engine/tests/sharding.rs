@@ -8,7 +8,7 @@ mod common;
 mod support;
 
 use mezgeb_core::{AccountId, Chart, ClientId, Currency, EntryDraft, EntryId, Ledger, Money};
-use mezgeb_engine::{PgStore, account_by_reference};
+use mezgeb_engine::{AsOf, PgStore, account_by_reference, balance_sheet, trial_balance};
 use sqlx::{PgConnection, Row};
 use support::{Server, TestResult, uuid7};
 use uuid::Uuid;
@@ -182,6 +182,32 @@ async fn credits_to_a_sharded_account_spread_across_shards() -> TestResult {
         credits.iter().sum::<i64>(),
         AMOUNT * ENTRIES as i64,
         "the shards sum to every fee credited"
+    );
+
+    // The trial balance presents the sharded account as ONE logical line whose
+    // credit is the sum of the shards (roadmap §5), and it still balances.
+    let tb = trial_balance(&mut conn, AsOf::Now).await?;
+    let fee_lines: Vec<_> = tb.rows.iter().filter(|r| r.reference == "4010").collect();
+    assert_eq!(
+        fee_lines.len(),
+        1,
+        "one logical line for the sharded account"
+    );
+    assert_eq!(
+        fee_lines[0].credit_balance(),
+        AMOUNT * ENTRIES as i64,
+        "the logical line sums the shards"
+    );
+    assert!(
+        tb.is_balanced(),
+        "the trial balance balances with a sharded account"
+    );
+
+    // The balance sheet, built on the trial balance, also balances.
+    let bs = balance_sheet(&mut conn, AsOf::Now).await?;
+    assert!(
+        bs.is_balanced(),
+        "the balance sheet balances with a sharded account"
     );
 
     db.drop().await?;
