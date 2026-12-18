@@ -6,6 +6,7 @@
 //! mezgeb-cli migrate [--database-url URL]
 //! mezgeb-cli ensure-partitions [--months N] [--database-url URL]
 //! mezgeb-cli archive-partition --month YYYY-MM [--restore] [--database-url URL]
+//! mezgeb-cli prune-outbox --keep-days N [--database-url URL]
 //! mezgeb-cli client create|list|disable|seed ... [--database-url URL]
 //! mezgeb-cli credential issue|list|revoke ... [--database-url URL]
 //! mezgeb-cli offline key|tier|device|check ... [--database-url URL]
@@ -34,6 +35,11 @@
 //! and move; `--restore` attaches them back. Nothing is deleted
 //! (docs/runbooks/archive-partitions.md). Connect as `mezgeb_owner` (it alters
 //! the partitioned tables).
+//!
+//! `prune-outbox --keep-days N` deletes client events older than `N` days from
+//! the outbox (step 3.06, ADR-0026). Events are not deleted on delivery, so set
+//! `N` longer than the slowest consumer's lag; run it on a schedule. Connect as
+//! `mezgeb_owner` (the service role cannot delete).
 //!
 //! `client` and `credential` manage who may call the ledger: clients, their
 //! credentials and their roles ([`clients`], ADR-0017). Connect as
@@ -71,7 +77,7 @@ use std::time::Duration;
 
 use mezgeb_engine::{
     ArchiveMonth, MIGRATOR, Scope, VerifyOptions, archive_month, close_period,
-    ensure_partitions_ahead, restore_month, verify,
+    ensure_partitions_ahead, prune_outbox, restore_month, verify,
 };
 use sqlx::{Connection, PgConnection};
 
@@ -82,7 +88,8 @@ const USAGE: &str = "usage: mezgeb-cli verify [--full] [--settle-seconds N] [--n
                      [--database-url URL]\n       \
                      mezgeb-cli migrate [--database-url URL]\n       \
                      mezgeb-cli ensure-partitions [--months N] [--database-url URL]\n       \
-                     mezgeb-cli archive-partition --month YYYY-MM [--restore] [--database-url URL]";
+                     mezgeb-cli archive-partition --month YYYY-MM [--restore] [--database-url URL]\n       \
+                     mezgeb-cli prune-outbox --keep-days N [--database-url URL]";
 
 /// The parsed `verify` command.
 #[derive(Debug, PartialEq, Eq)]
@@ -123,6 +130,11 @@ enum Command {
         month: ArchiveMonth,
         /// Re-attach a previously archived month instead of detaching it.
         restore: bool,
+        url: Option<String>,
+    },
+    PruneOutbox {
+        /// Delete events older than this many days.
+        keep_days: i64,
         url: Option<String>,
     },
     Client {
@@ -234,6 +246,27 @@ fn parse(args: &[String]) -> Result<Command, String> {
                 restore,
                 url,
             })
+        }
+        Some("prune-outbox") => {
+            let mut keep_days = None;
+            let mut url = None;
+            while let Some(arg) = args.next() {
+                match arg.as_str() {
+                    "--keep-days" => {
+                        keep_days = args
+                            .next()
+                            .and_then(|s| s.parse::<i64>().ok())
+                            .filter(|n| *n >= 0)
+                            .ok_or("--keep-days needs a whole number of days (0 or more)")?
+                            .into();
+                    }
+                    "--database-url" => url = Some(database_url(&mut args)?),
+                    other => return Err(format!("unknown argument {other:?}\n{USAGE}")),
+                }
+            }
+            let keep_days =
+                keep_days.ok_or(format!("prune-outbox needs --keep-days N\n{USAGE}"))?;
+            Ok(Command::PruneOutbox { keep_days, url })
         }
         Some(group @ ("checkpoint" | "key")) => {
             let mut rest = Vec::new();
@@ -462,6 +495,19 @@ async fn run(command: Command) -> Result<bool, String> {
             print!("{report}");
             Ok(true)
         }
+        Command::PruneOutbox { keep_days, url } => {
+            let mut conn = connect(url).await?;
+            let cutoff = mezgeb_core::Timestamp::from_micros(
+                now()
+                    .as_micros()
+                    .saturating_sub(keep_days.saturating_mul(86_400_000_000)),
+            );
+            let deleted = prune_outbox(&mut conn, cutoff)
+                .await
+                .map_err(|e| format!("could not prune the outbox: {e}"))?;
+            println!("pruned {deleted} event(s) older than {keep_days} day(s)");
+            Ok(true)
+        }
         Command::Chain { command, url } => match command {
             chain::ChainCommand::Generate { out } => {
                 print!("{}", chain::generate(&out)?);
@@ -681,6 +727,21 @@ mod tests {
             })
         );
         Ok(())
+    }
+
+    #[test]
+    fn parses_prune_outbox() {
+        assert_eq!(
+            parse(&args(&["prune-outbox", "--keep-days", "30"])),
+            Ok(Command::PruneOutbox {
+                keep_days: 30,
+                url: None
+            })
+        );
+        // --keep-days is required, and must be a whole number of days.
+        assert!(parse(&args(&["prune-outbox"])).is_err());
+        assert!(parse(&args(&["prune-outbox", "--keep-days", "soon"])).is_err());
+        assert!(parse(&args(&["prune-outbox", "--keep-days", "-1"])).is_err());
     }
 
     #[test]
