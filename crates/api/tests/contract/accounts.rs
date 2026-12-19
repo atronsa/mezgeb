@@ -30,6 +30,8 @@ pub async fn open_and_find(api: &Api) -> Result<Wallets, BoxError> {
         "2060:dsp-0002",
         "2010:cust-hold-0001",
         "2010:cust-hold-0002",
+        "2040:stl-0001",
+        "2040:stl-0002",
     ] {
         open(api, CLIENT, reference).await?;
     }

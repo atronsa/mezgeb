@@ -38,6 +38,10 @@ templates = [
     "dispute_resolve_merchant.v1",
     "bank_debit_unmatched.v1",
     "bank_debit_resolve.v1",
+    "settlement_hold.v1",
+    "settlement_sent.v1",
+    "settlement_failed.v1",
+    "settlement_returned.v1",
 ]
 
 # Reads its own client's accounts, entries, holds and the periods.

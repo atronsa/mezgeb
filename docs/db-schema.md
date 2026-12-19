@@ -421,6 +421,30 @@ service and `mezgeb-cli recon` cannot change a journal row through them.
   last counter the device gave when it asked for the voucher, for the
   offline reconciliation; `NULL` for vouchers issued before step 2.15.
 
+## Merchant settlement
+
+Settlement pays each merchant the balance it is owed (`2030`) on a cycle, as
+holds through the withdrawal lifecycle (migration 0025, step 3.07,
+[ADR-0027](adr/0027-merchant-settlement-batches.md)). Two tables record what
+the builder did; the money itself lives in the journal.
+
+- **One payout per merchant per cycle.** `UNIQUE (merchant, cycle)` on
+  `settlement_batches` — not an application check — is what guarantees it:
+  building a cycle twice, or two builders racing, resolves to exactly one
+  batch at commit, so no second hold is placed.
+- **A batch records once; only its status moves forward.** A batch is inserted
+  when its hold is placed (`held`), and a guard (`MZ001`) lets only a `held`
+  batch change, and then only its `status`, `outcome_entry` and `closed_at`,
+  to `sent`, `failed` or `returned`. Its items never change.
+- **The payable is strictly positive.** `CHECK (payable > 0)`; a zero or
+  negative net places no batch, and the debt stays in `2030` for the next
+  cycle.
+- **A merchant posting settles once.** `UNIQUE (entry_id, line_no)` on
+  `settlement_items`; each row is one journal line a batch's payable netted
+  over, so a statement can show what the payout covered. Entry keys point at
+  `entry_ids`, the non-partitioned anchor (step 3.04), not at the partitioned
+  `journal_entries`.
+
 ## Adjustment requests
 
 An adjustment is requested by one person and approved by another (INV-25,

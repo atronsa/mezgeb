@@ -35,6 +35,7 @@ mod payments;
 mod reconciliation;
 mod refunds;
 mod registry;
+mod settlement;
 mod template;
 mod withdrawals;
 
@@ -51,6 +52,9 @@ pub use refunds::{
     DisputeOpenV1, DisputeResolveMerchantV1, DisputeResolvePayerV1, MerchantRefundV1, RefundRequest,
 };
 pub use registry::{ENGINE_ONLY, RELEASED, RegisterError, TemplateRegistry, client_postable};
+pub use settlement::{
+    SettlementFailedV1, SettlementHoldV1, SettlementReturnedV1, SettlementSentV1,
+};
 pub use template::{
     Accounts, Input, Leg, MetadataField, OperationRequest, Role, TEMPLATE_KEY, Template,
     TemplateId, draft,

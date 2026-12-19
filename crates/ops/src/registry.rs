@@ -17,6 +17,9 @@ use crate::reconciliation::{BankDebitResolveV1, BankDebitUnmatchedV1};
 use crate::refunds::{
     DisputeOpenV1, DisputeResolveMerchantV1, DisputeResolvePayerV1, MerchantRefundV1,
 };
+use crate::settlement::{
+    SettlementFailedV1, SettlementHoldV1, SettlementReturnedV1, SettlementSentV1,
+};
 use crate::template::{
     MetadataField, OperationRequest, Role, Template, TemplateId, book_operation,
 };
@@ -59,6 +62,11 @@ pub const RELEASED: &[&str] = &[
     // Step 2.15.
     "bank_debit_unmatched.v1",
     "bank_debit_resolve.v1",
+    // Step 3.07.
+    "settlement_hold.v1",
+    "settlement_sent.v1",
+    "settlement_failed.v1",
+    "settlement_returned.v1",
 ];
 
 /// Released templates that only the engine books, never a client through
@@ -163,6 +171,10 @@ impl TemplateRegistry {
             TemplateRegistry::register::<OfflineShortfallRepayV1>,
             TemplateRegistry::register::<BankDebitUnmatchedV1>,
             TemplateRegistry::register::<BankDebitResolveV1>,
+            TemplateRegistry::register::<SettlementHoldV1>,
+            TemplateRegistry::register::<SettlementSentV1>,
+            TemplateRegistry::register::<SettlementFailedV1>,
+            TemplateRegistry::register::<SettlementReturnedV1>,
         ];
         for register in builtin {
             register(&mut registry)
