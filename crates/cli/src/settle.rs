@@ -24,8 +24,9 @@ use std::path::PathBuf;
 
 use mezgeb_core::{Account, AccountId, Chart, EntryId, IdempotencyKey, Money, Side, Timestamp};
 use mezgeb_engine::{
-    BatchRecord, EntryRecord, PostOptions, PostRequest, entry_record_by_key, get_account,
-    merchants, open_account_keyed, payable_as_of, post_entry_with, record_batch, record_items,
+    BatchRecord, EntryRecord, HeldBatch, PostOptions, PostRequest, close_batch, customer_funds,
+    entry_record_by_key, get_account, held_batches_for, merchants, open_account_keyed,
+    payable_as_of, post_entry_with, record_batch, record_items,
 };
 use mezgeb_ops::{OperationRequest, TemplateRegistry};
 use sqlx::PgConnection;
@@ -36,8 +37,11 @@ pub const USAGE: &str = "       mezgeb-cli settle --cycle YYYY-MM-DD --chart FIL
 
 /// The template that places a hold, and its roles and amount (ADR-0027).
 const HOLD_TEMPLATE: &str = "settlement_hold.v1";
+const SENT_TEMPLATE: &str = "settlement_sent.v1";
+const FAILED_TEMPLATE: &str = "settlement_failed.v1";
 const MERCHANT_ROLE: &str = "merchant_balance";
 const PENDING_ROLE: &str = "pending_settlement";
+const CUSTOMER_ROLE: &str = "customer_funds";
 const AMOUNT: &str = "amount";
 
 /// A parsed `settle` command.
@@ -311,6 +315,161 @@ pub async fn run(
     out.push_str(&format!(
         "cycle {}: {paid} paid, {skipped} skipped (cutoff held back {} day(s))\n",
         command.cycle, command.hold_back_days
+    ));
+    Ok((out, true))
+}
+
+pub const PAYOUT_USAGE: &str = "       mezgeb-cli payout --cycle YYYY-MM-DD --chart FILE \
+                                [--bounced SUB]... [--database-url URL]";
+
+/// A parsed `payout` command: close a cycle's held batches with the outcome a
+/// bank statement reports — sent unless the merchant's payout bounced.
+#[derive(Debug, PartialEq, Eq)]
+pub struct PayoutCommand {
+    /// The cycle whose held batches to close, `YYYY-MM-DD`.
+    pub cycle: String,
+    /// The chart the sent/failed postings resolve accounts from.
+    pub chart: PathBuf,
+    /// Merchant sub-accounts whose payout the bank bounced (funds returned).
+    pub bounced: Vec<String>,
+}
+
+pub fn parse_payout(rest: &[String]) -> Result<PayoutCommand, String> {
+    let mut cycle = None;
+    let mut chart = None;
+    let mut bounced = Vec::new();
+    let mut args = rest.iter();
+    while let Some(arg) = args.next() {
+        match arg.as_str() {
+            "--cycle" => cycle = Some(args.next().ok_or("--cycle needs a date")?.clone()),
+            "--chart" => chart = Some(PathBuf::from(args.next().ok_or("--chart needs a file")?)),
+            "--bounced" => bounced.push(args.next().ok_or("--bounced needs a merchant")?.clone()),
+            other => return Err(format!("unknown argument {other:?}\n{PAYOUT_USAGE}")),
+        }
+    }
+    let cycle = cycle.ok_or(format!("payout needs --cycle YYYY-MM-DD\n{PAYOUT_USAGE}"))?;
+    let chart = chart.ok_or(format!("payout needs --chart FILE\n{PAYOUT_USAGE}"))?;
+    Ok(PayoutCommand {
+        cycle,
+        chart,
+        bounced,
+    })
+}
+
+/// Posts a batch's outcome, idempotently, and returns the entry that did it.
+/// `sent` moves the whole pending settlement to the bank; `failed` returns it
+/// to the merchant. A rerun replays the same posting.
+async fn post_outcome(
+    conn: &mut PgConnection,
+    registry: &TemplateRegistry,
+    options: &PostOptions,
+    batch: &HeldBatch,
+    sent: bool,
+    customer: AccountId,
+) -> Result<EntryId, String> {
+    let key = IdempotencyKey::new(format!(
+        "payout-{}-{}",
+        if sent { "sent" } else { "failed" },
+        batch.id
+    ))
+    .map_err(|e| format!("cannot build the outcome key: {e}"))?;
+    if let Some(existing) = entry_record_by_key(conn, batch.client, &key)
+        .await
+        .map_err(|e| format!("cannot look up {}'s outcome: {e}", batch.merchant_sub))?
+    {
+        return Ok(existing.entry.id());
+    }
+    // sent: Dr pending_settlement / Cr customer_funds; failed: Cr merchant_balance.
+    let (template, other_role, other) = if sent {
+        (SENT_TEMPLATE, CUSTOMER_ROLE, customer)
+    } else {
+        (FAILED_TEMPLATE, MERCHANT_ROLE, batch.merchant)
+    };
+    let mut view: BTreeMap<AccountId, Account> = BTreeMap::new();
+    for id in [batch.stl_account, other] {
+        if let Some(account) = get_account(conn, id)
+            .await
+            .map_err(|e| format!("cannot read account {id}: {e}"))?
+        {
+            view.insert(id, account);
+        }
+    }
+    let request = OperationRequest {
+        template: template.to_owned(),
+        accounts: BTreeMap::from([
+            (PENDING_ROLE.to_owned(), batch.stl_account),
+            (other_role.to_owned(), other),
+        ]),
+        amounts: BTreeMap::from([(
+            AMOUNT.to_owned(),
+            Money::from_minor(batch.payable, batch.currency),
+        )]),
+        metadata: BTreeMap::new(),
+        event_time: None,
+        refunds: None,
+    };
+    let draft = registry
+        .draft(&request, &view)
+        .map_err(|e| format!("cannot draft {}'s outcome: {e}", batch.merchant_sub))?;
+    let entry_id =
+        EntryId::from_uuid(Uuid::now_v7()).map_err(|e| format!("cannot mint an entry id: {e}"))?;
+    let posted = post_entry_with(
+        conn,
+        PostRequest::new(entry_id, batch.client, key, draft),
+        options,
+    )
+    .await
+    .map_err(|e| format!("cannot post {}'s outcome: {e}", batch.merchant_sub))?;
+    Ok(posted.id())
+}
+
+pub async fn run_payout(
+    conn: &mut PgConnection,
+    command: PayoutCommand,
+    now: Timestamp,
+) -> Result<(String, bool), String> {
+    let chart_text = std::fs::read_to_string(&command.chart)
+        .map_err(|e| format!("cannot read the chart {}: {e}", command.chart.display()))?;
+    let _ = Chart::from_toml(&chart_text).map_err(|e| format!("bad chart: {e}"))?;
+    let registry = TemplateRegistry::standard();
+    let options = PostOptions::default();
+    let customer = customer_funds(conn)
+        .await
+        .map_err(|e| format!("cannot find the bank account: {e}"))?
+        .ok_or("no 1010 customer-funds account to pay out of")?;
+    let bounced: std::collections::BTreeSet<&str> =
+        command.bounced.iter().map(String::as_str).collect();
+
+    let held = held_batches_for(conn, &command.cycle)
+        .await
+        .map_err(|e| format!("cannot list the held batches: {e}"))?;
+
+    let mut sent = 0u64;
+    let mut failed = 0u64;
+    let mut out = String::new();
+    for batch in &held {
+        let money = |minor: i64| Money::from_minor(minor, batch.currency).to_decimal_string();
+        let is_sent = !bounced.contains(batch.merchant_sub.as_str());
+        let outcome = post_outcome(conn, &registry, &options, batch, is_sent, customer).await?;
+        let status = if is_sent { "sent" } else { "failed" };
+        close_batch(conn, batch.id, status, outcome, now)
+            .await
+            .map_err(|e| format!("cannot close {}'s batch: {e}", batch.merchant_sub))?;
+        out.push_str(&format!(
+            "{}: {status} {} ({outcome})\n",
+            batch.merchant_sub,
+            money(batch.payable)
+        ));
+        if is_sent {
+            sent += 1;
+        } else {
+            failed += 1;
+        }
+    }
+
+    out.push_str(&format!(
+        "cycle {}: {sent} sent, {failed} failed\n",
+        command.cycle
     ));
     Ok((out, true))
 }
