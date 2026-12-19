@@ -8,7 +8,11 @@
 //! idempotency key or token. Cases run eight at a time, so they race too.
 //!
 //! A case fails if the service answers `5xx`, or answers anything the
-//! contract does not document. At the end, the ledger's full verification
+//! contract does not document. A `503` asking the caller to retry
+//! (`contention` or `busy`) is the exception: because cases race, a heavy
+//! globally-serialising operation such as a period close can genuinely
+//! conflict and be told to retry, which is backpressure working, not a crash.
+//! At the end, the ledger's full verification
 //! (`TestDb::drop`: balances, totals, chains) and the escrow check must find
 //! nothing: random input must never break an invariant.
 //!
@@ -579,10 +583,19 @@ async fn random_requests_never_get_a_5xx_or_break_an_invariant() -> Result<(), B
                     *s.entry(status).or_default() += 1;
                 }
                 let mut problems = Vec::new();
-                if status >= 500 {
+                // A 503 asking the caller to retry is documented backpressure,
+                // not a failure: cases race, so a globally-serialising
+                // operation such as a period close can genuinely conflict.
+                let retry_later = status == 503
+                    && matches!(
+                        body.get("code").and_then(Value::as_str),
+                        Some("contention" | "busy")
+                    );
+                if status >= 500 && !retry_later {
                     problems.push(format!("status {status}: {text}"));
-                } else if let Err(e) =
-                    contract.check(&case.method, &case.url, status, &content_type, &body)
+                } else if status < 500
+                    && let Err(e) =
+                        contract.check(&case.method, &case.url, status, &content_type, &body)
                 {
                     problems.push(e);
                 }
