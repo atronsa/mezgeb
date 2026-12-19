@@ -189,6 +189,42 @@ pub async fn every_template(api: &Api, wallets: &Wallets) -> Result<Posted, BoxE
             201
         );
     }
+    // Merchant settlement (E15, ADR-0027): a payout held then sent; a second
+    // held then returned before sending; and a clawback after sending.
+    expect!(operate(api, "settlement_hold.v1", "stl-hold-1", json!({
+        "accounts": {"merchant_balance": "2030:merch-coffee", "pending_settlement": "2040:stl-0001"},
+        "amounts": {"amount": etb("10.00")}})).await?, 201);
+    expect!(
+        operate(
+            api,
+            "settlement_sent.v1",
+            "stl-sent-1",
+            json!({
+        "accounts": {"pending_settlement": "2040:stl-0001", "customer_funds": "1010"},
+        "amounts": {"amount": etb("10.00")}})
+        )
+        .await?,
+        201
+    );
+    expect!(operate(api, "settlement_hold.v1", "stl-hold-2", json!({
+        "accounts": {"merchant_balance": "2030:merch-coffee", "pending_settlement": "2040:stl-0002"},
+        "amounts": {"amount": etb("5.00")}})).await?, 201);
+    expect!(operate(api, "settlement_failed.v1", "stl-fail-2", json!({
+        "accounts": {"pending_settlement": "2040:stl-0002", "merchant_balance": "2030:merch-coffee"},
+        "amounts": {"amount": etb("5.00")}})).await?, 201);
+    expect!(
+        operate(
+            api,
+            "settlement_returned.v1",
+            "stl-ret-1",
+            json!({
+        "accounts": {"customer_funds": "1010", "merchant_balance": "2030:merch-coffee"},
+        "amounts": {"amount": etb("5.00")}})
+        )
+        .await?,
+        201
+    );
+
     Ok(Posted {
         p2p: p2p.str("/id"),
         settled: settled.str("/id"),

@@ -108,7 +108,7 @@ async fn every_operation_meets_the_contract() -> Result<(), BoxError> {
         uncovered.is_empty(),
         "operations no test called: {uncovered:?}"
     );
-    assert_eq!(contract.operation_count(), 69, "operations in the contract");
+    assert_eq!(contract.operation_count(), 73, "operations in the contract");
     server.finish().await.map_err(|e| e.to_string())?;
     Ok(())
 }
