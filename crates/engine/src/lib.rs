@@ -92,7 +92,10 @@ pub use reports::{
     AsOf, GeneralLedger, GeneralLedgerLine, LedgerCursor, LedgerPage, TrialBalance,
     TrialBalanceRow, general_ledger, general_ledger_page, trial_balance,
 };
-pub use settlement::{BatchRecord, Merchant, merchants, payable_as_of, record_batch, record_items};
+pub use settlement::{
+    BatchRecord, HeldBatch, Merchant, close_batch, customer_funds, held_batches_for, merchants,
+    payable_as_of, record_batch, record_items,
+};
 pub use signing::Signer;
 pub use statements::{
     BalanceSheet, BalanceSheetLine, IncomeStatement, IncomeStatementLine, balance_sheet,

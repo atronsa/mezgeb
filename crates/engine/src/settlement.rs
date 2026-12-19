@@ -174,3 +174,95 @@ pub async fn record_items(
     .map_err(db)?;
     Ok(done.rows_affected())
 }
+
+/// A batch still held, waiting for its payout to clear or bounce.
+#[derive(Debug, Clone)]
+pub struct HeldBatch {
+    /// The batch id.
+    pub id: Uuid,
+    /// The `2030` merchant account it paid.
+    pub merchant: AccountId,
+    /// The merchant's `merch-…` sub-account reference.
+    pub merchant_sub: String,
+    /// The client that owns the merchant, which the outcome is posted for.
+    pub client: ClientId,
+    /// The `2040` account the hold moved into.
+    pub stl_account: AccountId,
+    /// The amount held, in minor units — the whole `2040` balance.
+    pub payable: i64,
+    /// The payout currency.
+    pub currency: Currency,
+}
+
+/// Every batch of `cycle` still held, in sub-account order — the payouts whose
+/// outcome a bank statement for the cycle decides.
+pub async fn held_batches_for(
+    conn: &mut PgConnection,
+    cycle: &str,
+) -> Result<Vec<HeldBatch>, LedgerError> {
+    let rows = sqlx::query(
+        "SELECT b.id, b.merchant, a.sub_account, a.opened_by, b.stl_account, b.payable, b.currency
+           FROM settlement_batches b JOIN accounts a ON a.id = b.merchant
+          WHERE b.status = 'held' AND b.cycle = $1::date
+          ORDER BY a.sub_account",
+    )
+    .bind(cycle)
+    .fetch_all(&mut *conn)
+    .await
+    .map_err(db)?;
+    rows.iter()
+        .map(|row| {
+            let sub: Option<String> = row.try_get("sub_account").map_err(db)?;
+            let currency: String = row.try_get("currency").map_err(db)?;
+            Ok(HeldBatch {
+                id: row.try_get("id").map_err(db)?,
+                merchant: AccountId::from_uuid(row.try_get("merchant").map_err(db)?)
+                    .map_err(bad)?,
+                merchant_sub: sub.unwrap_or_default(),
+                client: ClientId::from_uuid(row.try_get("opened_by").map_err(db)?).map_err(bad)?,
+                stl_account: AccountId::from_uuid(row.try_get("stl_account").map_err(db)?)
+                    .map_err(bad)?,
+                payable: row.try_get("payable").map_err(db)?,
+                currency: Currency::from_code(&currency).map_err(bad)?,
+            })
+        })
+        .collect()
+}
+
+/// Closes a held batch with its outcome: moves it to `status` (`sent` or
+/// `failed`) and records the posting that did it. Forward-only from held, so a
+/// batch is closed once; returns whether this call closed it.
+pub async fn close_batch(
+    conn: &mut PgConnection,
+    id: Uuid,
+    status: &str,
+    outcome_entry: EntryId,
+    closed_at: Timestamp,
+) -> Result<bool, LedgerError> {
+    let done = sqlx::query(
+        "UPDATE settlement_batches
+            SET status = $2, outcome_entry = $3,
+                closed_at = timestamptz 'epoch' + $4::bigint * interval '1 microsecond'
+          WHERE id = $1 AND status = 'held'",
+    )
+    .bind(id)
+    .bind(status)
+    .bind(outcome_entry.as_uuid())
+    .bind(closed_at.as_micros())
+    .execute(&mut *conn)
+    .await
+    .map_err(db)?;
+    Ok(done.rows_affected() > 0)
+}
+
+/// The customer-funds account (chart 1010), the bank side a payout is paid
+/// from, on the canonical shard.
+pub async fn customer_funds(conn: &mut PgConnection) -> Result<Option<AccountId>, LedgerError> {
+    let id: Option<Uuid> =
+        sqlx::query_scalar("SELECT id FROM accounts WHERE code = 1010 AND shard = 0 LIMIT 1")
+            .fetch_optional(&mut *conn)
+            .await
+            .map_err(db)?;
+    id.map(|id| AccountId::from_uuid(id).map_err(bad))
+        .transpose()
+}

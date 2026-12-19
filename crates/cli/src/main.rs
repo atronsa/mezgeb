@@ -158,6 +158,10 @@ enum Command {
         command: settle::SettleCommand,
         url: Option<String>,
     },
+    Payout {
+        command: settle::PayoutCommand,
+        url: Option<String>,
+    },
 }
 
 fn database_url(args: &mut std::slice::Iter<'_, String>) -> Result<String, String> {
@@ -342,14 +346,28 @@ fn parse(args: &[String]) -> Result<Command, String> {
             let command = settle::parse(&rest)?;
             Ok(Command::Settle { command, url })
         }
+        Some("payout") => {
+            let mut rest = Vec::new();
+            let mut url = None;
+            while let Some(arg) = args.next() {
+                if arg == "--database-url" {
+                    url = Some(database_url(&mut args)?);
+                } else {
+                    rest.push(arg.clone());
+                }
+            }
+            let command = settle::parse_payout(&rest)?;
+            Ok(Command::Payout { command, url })
+        }
         _ => Err(format!(
-            "{USAGE}\n{}\n{}\n{}\n{}\n{}\n{}",
+            "{USAGE}\n{}\n{}\n{}\n{}\n{}\n{}\n{}",
             clients::USAGE,
             chain::USAGE,
             offline::USAGE,
             recon::USAGE,
             statement::USAGE,
-            settle::USAGE
+            settle::USAGE,
+            settle::PAYOUT_USAGE
         )),
     }
 }
@@ -572,6 +590,12 @@ async fn run(command: Command) -> Result<bool, String> {
         Command::Settle { command, url } => {
             let mut conn = connect(url).await?;
             let (out, ok) = settle::run(&mut conn, command, now()).await?;
+            print!("{out}");
+            Ok(ok)
+        }
+        Command::Payout { command, url } => {
+            let mut conn = connect(url).await?;
+            let (out, ok) = settle::run_payout(&mut conn, command, now()).await?;
             print!("{out}");
             Ok(ok)
         }
