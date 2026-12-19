@@ -70,6 +70,7 @@ mod chain;
 mod clients;
 mod offline;
 mod recon;
+mod settle;
 mod statement;
 
 use std::process::ExitCode;
@@ -151,6 +152,10 @@ enum Command {
     },
     Statement {
         command: statement::StatementCommand,
+        url: Option<String>,
+    },
+    Settle {
+        command: settle::SettleCommand,
         url: Option<String>,
     },
 }
@@ -324,13 +329,27 @@ fn parse(args: &[String]) -> Result<Command, String> {
             let command = statement::parse(&rest)?;
             Ok(Command::Statement { command, url })
         }
+        Some("settle") => {
+            let mut rest = Vec::new();
+            let mut url = None;
+            while let Some(arg) = args.next() {
+                if arg == "--database-url" {
+                    url = Some(database_url(&mut args)?);
+                } else {
+                    rest.push(arg.clone());
+                }
+            }
+            let command = settle::parse(&rest)?;
+            Ok(Command::Settle { command, url })
+        }
         _ => Err(format!(
-            "{USAGE}\n{}\n{}\n{}\n{}\n{}",
+            "{USAGE}\n{}\n{}\n{}\n{}\n{}\n{}",
             clients::USAGE,
             chain::USAGE,
             offline::USAGE,
             recon::USAGE,
-            statement::USAGE
+            statement::USAGE,
+            settle::USAGE
         )),
     }
 }
@@ -549,6 +568,12 @@ async fn run(command: Command) -> Result<bool, String> {
             let (out, clean) = statement::run(&mut conn, command).await?;
             print!("{out}");
             Ok(clean)
+        }
+        Command::Settle { command, url } => {
+            let mut conn = connect(url).await?;
+            let (out, ok) = settle::run(&mut conn, command, now()).await?;
+            print!("{out}");
+            Ok(ok)
         }
     }
 }
