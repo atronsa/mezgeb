@@ -29,6 +29,7 @@ mod post;
 pub mod recon;
 mod reports;
 mod rows;
+mod settlement;
 pub mod signing;
 mod statements;
 mod store;
@@ -91,6 +92,7 @@ pub use reports::{
     AsOf, GeneralLedger, GeneralLedgerLine, LedgerCursor, LedgerPage, TrialBalance,
     TrialBalanceRow, general_ledger, general_ledger_page, trial_balance,
 };
+pub use settlement::{BatchRecord, Merchant, merchants, payable_as_of, record_batch, record_items};
 pub use signing::Signer;
 pub use statements::{
     BalanceSheet, BalanceSheetLine, IncomeStatement, IncomeStatementLine, balance_sheet,
