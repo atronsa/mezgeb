@@ -19,6 +19,7 @@ mod entries;
 mod events;
 mod fee_revenue;
 mod holds;
+mod metrics;
 mod offline;
 mod offline_exposure;
 mod offline_lifecycle;
@@ -63,6 +64,9 @@ pub use fee_revenue::{FeeRevenue, FeeRevenueRow, FeeWindow, fee_revenue};
 pub use holds::{
     CaptureHold, HoldRequest, PlaceHold, all_holds, capture_hold, expire_due_holds, expire_hold,
     get_hold, hold_of, place_hold, release_hold,
+};
+pub use metrics::{
+    ClearingAge, CurrencyBalance, FinancialMetrics, OpenDisputes, VerifyStatus, financial_metrics,
 };
 pub use offline::{
     Attestation, AttestationKind, Device, DeviceStatus, EscrowFinding, IssuedVoucher, IssuerKey,
