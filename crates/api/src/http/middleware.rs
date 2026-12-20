@@ -172,6 +172,9 @@ pub(crate) async fn request_context(
     security_headers(response.headers_mut());
     let caller = logged.0.lock().ok().and_then(|c| c.clone());
     let status = response.status().as_u16();
+    state
+        .metrics
+        .observe_request(method.as_str(), status, started.elapsed());
     tracing::info!(
         target: "access",
         method = %method,

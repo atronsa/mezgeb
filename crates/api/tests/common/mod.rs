@@ -266,12 +266,21 @@ impl TestServer {
         let options = PostOptions {
             lock_timeout: Duration::from_secs(20),
             signer: Some(Arc::new(signer)),
+            stats: Some(Arc::new(mezgeb_engine::RetryStats::default())),
             ..PostOptions::default()
         };
         let coordinator =
             policy.map(|policy| Coordinator::start(pool.clone(), options.clone(), policy));
+        // A read-only pool for the /metrics financial scrape, as in production.
+        let metrics_pool = sqlx::postgres::PgPoolOptions::new()
+            .max_connections(2)
+            .connect(&db.url("mezgeb_readonly"))
+            .await
+            .ok();
         let state = AppState {
             pool,
+            metrics_pool,
+            metrics: Arc::new(mezgeb_api::metrics::Metrics::new()),
             chart: Arc::new(chart),
             permissions: Arc::new(permissions),
             token_ttl: Duration::from_secs(900),

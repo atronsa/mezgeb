@@ -26,6 +26,7 @@ pub mod auth;
 pub mod batch;
 pub mod config;
 mod http;
+pub mod metrics;
 pub mod offline_books;
 pub mod problem;
 mod routes;
@@ -55,6 +56,12 @@ pub use crate::http::refusals::{self, Refusals};
 #[derive(Clone)]
 pub struct AppState {
     pub pool: PgPool,
+    /// A read-only pool for the `/metrics` scrape (least privilege; reads the
+    /// verifier's and checkpoint tables the app role may not). `None` turns the
+    /// financial metrics off, leaving the technical ones.
+    pub metrics_pool: Option<PgPool>,
+    /// The in-process technical metrics registry (ADR-0031).
+    pub metrics: Arc<metrics::Metrics>,
     pub chart: Arc<Chart>,
     /// The permission matrix: what each role grants.
     pub permissions: Arc<Permissions>,
@@ -98,6 +105,7 @@ impl AppState {
 pub fn router(state: AppState) -> Router {
     let limit = state.body_limit;
     routes::routes()
+        .merge(crate::metrics::router())
         .fallback(|| async { ApiError::not_found("route") })
         .layer(DefaultBodyLimit::max(limit))
         .layer(middleware::from_fn_with_state(
