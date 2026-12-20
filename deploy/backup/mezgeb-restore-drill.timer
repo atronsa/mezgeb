@@ -1,0 +1,13 @@
+# Runs the restore drill monthly (step 3.10, ADR-0032). Enable with:
+#   systemctl enable --now mezgeb-restore-drill.timer
+[Unit]
+Description=Run the mezgeb restore drill monthly
+
+[Timer]
+# 03:30 on the first of each month, with jitter; catch up if the host was off.
+OnCalendar=*-*-01 03:30:00
+RandomizedDelaySec=1h
+Persistent=true
+
+[Install]
+WantedBy=timers.target
