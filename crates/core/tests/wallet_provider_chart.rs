@@ -10,7 +10,7 @@ use std::collections::BTreeSet;
 use common::{
     CHART, CHART_DOC, cells, fixtures, is_digits, offline_state_fixtures, reconciliation_fixtures,
 };
-use mezgeb_core::{AccountKind, Chart, ChartStatus, Side};
+use mezgeb_core::{AccountKind, Chart, ChartStatus, Currency, Side};
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
@@ -25,6 +25,23 @@ fn chart_file_loads() -> TestResult {
         .filter(|a| a.status() == ChartStatus::Active)
         .count();
     assert_eq!(active, 16);
+    Ok(())
+}
+
+/// Step 3.08 (ADR-0028): the shipped chart enables exactly one currency, ETB.
+/// Multi-currency is structurally supported — money carries its currency, the
+/// `currencies` table lists eleven, and entries balance per currency — but only
+/// ETB is enabled, and a chart carries a single currency, so every account it
+/// opens is in ETB. Enabling a second currency is a reviewed change to the chart
+/// (its trigger is recorded in ADR-0028); this guard fails if it happens
+/// unreviewed.
+#[test]
+fn the_chart_enables_only_etb() -> TestResult {
+    let chart = Chart::from_toml(CHART)?;
+    // A chart carries a single currency, and every account it opens takes it, so
+    // this one assertion is the whole enablement boundary: the shipped chart
+    // enables ETB and nothing else.
+    assert_eq!(chart.currency(), Currency::ETB, "only ETB is enabled");
     Ok(())
 }
 
