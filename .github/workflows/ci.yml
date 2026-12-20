@@ -42,6 +42,11 @@ jobs:
       # A short benchmark run, to keep it working; the baseline itself runs
       # in the bench workflow (step 1.16).
       - run: cargo run -p mezgeb-bench -- --database-url "$MEZGEB_TEST_DATABASE_URL" --wallets 100 --warmup 1 --seconds 2 --runs 1
+      # Rehearse the partitioning migrations (0019..0022) against a loaded copy
+      # and verify clean — the migration-against-a-production-sized-copy test
+      # (ADR-0033 §6), at a modest size on every change. The timed,
+      # production-sized rehearsal runs on reference hardware (step 3.04).
+      - run: cargo run -p mezgeb-bench -- --rehearse --entries 10000 --rehearse-months 3 --database-url "$MEZGEB_TEST_DATABASE_URL"
       # Every database test verifies its own ledger before dropping it. This
       # step also verifies a ledger written by the engine and interrupted
       # mid-posting, with the operator's command (step 1.13 exit gate).
