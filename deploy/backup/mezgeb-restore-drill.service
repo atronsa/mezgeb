@@ -1,0 +1,20 @@
+# The monthly restore drill (step 3.10, ADR-0032), run by the paired .timer.
+# Oneshot: it runs scripts/restore-drill.sh, which restores the latest backup to
+# a scratch cluster and proves it with verify. Set the environment (the scratch
+# data dir, checkpoints, connection) in the drop-in or EnvironmentFile; secrets
+# (PGBACKREST_*) come from the secret manager, not from git.
+[Unit]
+Description=mezgeb restore drill (restore latest backup and verify)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=postgres
+# Point these at your deployment; keep PGBACKREST_* secrets in the EnvironmentFile.
+Environment=DRILL_STANZA=mezgeb
+Environment=DRILL_PGDATA=/var/lib/postgresql/18/scratch
+Environment=DRILL_CHECKPOINTS=/var/lib/mezgeb/checkpoints
+Environment=DRILL_DATABASE_URL=postgres://mezgeb_app@localhost:5433/mezgeb
+# EnvironmentFile=/etc/mezgeb/backup.env   # PGBACKREST_REPO1_CIPHER_PASS, S3 creds
+ExecStart=/opt/mezgeb/scripts/restore-drill.sh
