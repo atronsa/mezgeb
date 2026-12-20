@@ -1296,6 +1296,7 @@ dependencies = [
  "mezgeb-engine",
  "mezgeb-offline",
  "mezgeb-ops",
+ "regex",
  "serde",
  "sqlx",
  "time",
