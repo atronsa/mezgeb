@@ -30,6 +30,11 @@ jobs:
           done
       - run: cargo fmt --all --check
       - run: cargo clippy --workspace --all-targets -- -D warnings
+      # The migration linter (ADR-0033, step 3.11): reject lock-unsafe DDL in new
+      # migrations before it can merge. Reads the files, no database. The linter's
+      # own rules — including that an unsafe migration is refused — are covered by
+      # the unit tests in `cargo test` below.
+      - run: cargo run -p mezgeb-cli -- migrate --lint
       - run: cargo test --workspace
       # The simulator against the reference ledger, then against PostgreSQL
       # with faults injected on 10% of attempts (step 1.15).

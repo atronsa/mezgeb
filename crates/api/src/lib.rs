@@ -25,6 +25,7 @@
 pub mod auth;
 pub mod batch;
 pub mod config;
+pub mod health;
 mod http;
 pub mod metrics;
 pub mod offline_books;
@@ -106,6 +107,7 @@ pub fn router(state: AppState) -> Router {
     let limit = state.body_limit;
     routes::routes()
         .merge(crate::metrics::router())
+        .merge(crate::health::router())
         .fallback(|| async { ApiError::not_found("route") })
         .layer(DefaultBodyLimit::max(limit))
         .layer(middleware::from_fn_with_state(
