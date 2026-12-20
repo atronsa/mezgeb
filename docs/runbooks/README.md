@@ -16,3 +16,4 @@ and the decision behind it.
 | [maintain-partitions.md](maintain-partitions.md) | Monthly, to create the coming months' table partitions ahead of the calendar (step 3.04) |
 | [archive-partitions.md](archive-partitions.md) | Detaching a settled month to cheaper storage, and restoring it, with checksums (step 3.04) |
 | [settlement.md](settlement.md) | Per cycle, to build merchant payouts and clear them against the bank's payout file (step 3.07) |
+| [observability.md](observability.md) | When an alert fires: what each metric and alert means and how to resolve it; the stalled-worker exit-gate drill (step 3.09) |

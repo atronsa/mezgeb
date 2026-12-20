@@ -52,6 +52,9 @@ pub struct Metrics {
     duration_count: AtomicU64,
     /// Postings booked through the operations route, by template name.
     postings: Mutex<BTreeMap<String, u64>>,
+    /// Last time each periodic worker made progress (Unix seconds), for the
+    /// stalled-worker alert.
+    worker_progress: Mutex<BTreeMap<String, i64>>,
 }
 
 impl Default for Metrics {
@@ -64,6 +67,7 @@ impl Default for Metrics {
             duration_sum_micros: AtomicU64::new(0),
             duration_count: AtomicU64::new(0),
             postings: Mutex::new(BTreeMap::new()),
+            worker_progress: Mutex::new(BTreeMap::new()),
         }
     }
 }
@@ -94,6 +98,18 @@ impl Metrics {
     pub fn record_posting(&self, template: &str) {
         if let Ok(mut postings) = self.postings.lock() {
             *postings.entry(template.to_owned()).or_insert(0) += 1;
+        }
+    }
+
+    /// Record that a periodic worker just made progress. The stalled-worker
+    /// alert fires when `time()` outruns this by more than the agreed bound.
+    pub fn record_worker_progress(&self, worker: &str) {
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_secs() as i64)
+            .unwrap_or(0);
+        if let Ok(mut progress) = self.worker_progress.lock() {
+            progress.insert(worker.to_owned(), now);
         }
     }
 
@@ -143,6 +159,20 @@ impl Metrics {
                     out,
                     "mezgeb_postings_total{{template=\"{}\"}} {count}",
                     escape(template)
+                );
+            }
+        }
+
+        out.push_str(
+            "# HELP mezgeb_worker_last_progress_timestamp_seconds Unix time a worker last made progress.\n",
+        );
+        out.push_str("# TYPE mezgeb_worker_last_progress_timestamp_seconds gauge\n");
+        if let Ok(progress) = self.worker_progress.lock() {
+            for (worker, at) in progress.iter() {
+                let _ = writeln!(
+                    out,
+                    "mezgeb_worker_last_progress_timestamp_seconds{{worker=\"{}\"}} {at}",
+                    escape(worker)
                 );
             }
         }

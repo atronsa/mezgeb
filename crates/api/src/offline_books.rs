@@ -198,6 +198,7 @@ pub async fn run_ticks(state: crate::AppState, every: std::time::Duration) {
     interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     loop {
         interval.tick().await;
+        let metrics = state.metrics.clone();
         let state = state.clone();
         let run = state.tasks.clone().spawn(async move {
             let mut conn = state.pool.acquire().await.map_err(|e| e.to_string())?;
@@ -219,6 +220,7 @@ pub async fn run_ticks(state: crate::AppState, every: std::time::Duration) {
         });
         match run.await {
             Ok(Ok(report)) => {
+                metrics.record_worker_progress("offline_tick");
                 if !(report.graced.is_empty()
                     && report.returned.is_empty()
                     && report.ended.is_empty()
