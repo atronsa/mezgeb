@@ -1,2 +1,5 @@
 /target
 .env
+# Runtime deploy state written by scripts/deploy.sh (ADR-0033 §5); upstream.conf
+# ships with a default, color is created per host.
+/deploy/proxy/active/color

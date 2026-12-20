@@ -4,6 +4,7 @@
 //! mezgeb-cli verify [--full] [--settle-seconds N] [--no-record] [--database-url URL]
 //! mezgeb-cli close-period --next LABEL [--database-url URL]
 //! mezgeb-cli migrate [--database-url URL]
+//! mezgeb-cli migrate --lint [--dir DIR]
 //! mezgeb-cli ensure-partitions [--months N] [--database-url URL]
 //! mezgeb-cli archive-partition --month YYYY-MM [--restore] [--database-url URL]
 //! mezgeb-cli prune-outbox --keep-days N [--database-url URL]
@@ -23,6 +24,10 @@
 //!
 //! `migrate` applies the schema migrations that have not run yet. Connect
 //! as `mezgeb_owner`; run it before starting a new version of the service.
+//! `migrate --lint` instead reads the migration files (no database) and
+//! refuses lock-unsafe DDL (ADR-0033); CI runs it on every change, and a
+//! statement that is genuinely safe is waived with an annotated, reviewed
+//! `-- mezgeb:lint-allow <rule>: <reason>` (docs/runbooks/deploy.md).
 //!
 //! `ensure-partitions` creates the month partitions the partitioned tables
 //! will need, for the current month and `--months` months ahead (3 by
@@ -68,6 +73,7 @@
 
 mod chain;
 mod clients;
+mod migrate_lint;
 mod offline;
 mod recon;
 mod settle;
@@ -88,6 +94,7 @@ const USAGE: &str = "usage: mezgeb-cli verify [--full] [--settle-seconds N] [--n
                      mezgeb-cli close-period --next LABEL [--signing-key FILE | --no-checkpoint] \
                      [--database-url URL]\n       \
                      mezgeb-cli migrate [--database-url URL]\n       \
+                     mezgeb-cli migrate --lint [--dir DIR]\n       \
                      mezgeb-cli ensure-partitions [--months N] [--database-url URL]\n       \
                      mezgeb-cli archive-partition --month YYYY-MM [--restore] [--database-url URL]\n       \
                      mezgeb-cli prune-outbox --keep-days N [--database-url URL]";
@@ -121,6 +128,10 @@ enum Command {
     },
     Migrate {
         url: Option<String>,
+    },
+    /// Lint the migrations for lock-unsafe DDL (ADR-0033); reads files, no database.
+    MigrateLint {
+        dir: std::path::PathBuf,
     },
     EnsurePartitions {
         /// Months of lead beyond the current month.
@@ -208,11 +219,28 @@ fn parse(args: &[String]) -> Result<Command, String> {
         }
         Some("migrate") => {
             let mut url = None;
+            let mut lint = false;
+            let mut dir: Option<std::path::PathBuf> = None;
             while let Some(arg) = args.next() {
                 match arg.as_str() {
                     "--database-url" => url = Some(database_url(&mut args)?),
+                    "--lint" => lint = true,
+                    "--dir" => dir = Some(args.next().ok_or("--dir needs a directory")?.into()),
                     other => return Err(format!("unknown argument {other:?}\n{USAGE}")),
                 }
+            }
+            if lint {
+                if url.is_some() {
+                    return Err(format!(
+                        "migrate --lint reads files and takes no --database-url\n{USAGE}"
+                    ));
+                }
+                return Ok(Command::MigrateLint {
+                    dir: dir.unwrap_or_else(|| "migrations".into()),
+                });
+            }
+            if dir.is_some() {
+                return Err(format!("--dir goes with --lint\n{USAGE}"));
             }
             Ok(Command::Migrate { url })
         }
@@ -503,6 +531,28 @@ async fn run(command: Command) -> Result<bool, String> {
             let latest = MIGRATOR.iter().map(|m| m.version).max().unwrap_or(0);
             println!("schema at migration {latest}");
             Ok(true)
+        }
+        Command::MigrateLint { dir } => {
+            let violations = migrate_lint::lint_dir(&dir)
+                .map_err(|e| format!("cannot read migrations in {}: {e}", dir.display()))?;
+            if violations.is_empty() {
+                println!(
+                    "migration lint clean ({} rules, migrations past {})",
+                    migrate_lint::RULE_IDS.len(),
+                    migrate_lint::BASELINE_VERSION
+                );
+                return Ok(true);
+            }
+            for violation in &violations {
+                eprintln!("{violation}");
+            }
+            eprintln!(
+                "\n{} lock-unsafe migration problem(s); see docs/runbooks/deploy.md. \
+                 If one is genuinely safe, annotate the statement with \
+                 `-- mezgeb:lint-allow <rule>: <reason>`.",
+                violations.len()
+            );
+            Ok(false)
         }
         Command::EnsurePartitions { months, url } => {
             let mut conn = connect(url).await?;
