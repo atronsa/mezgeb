@@ -54,6 +54,7 @@ cargo fmt --all --check
 cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace            # with MEZGEB_TEST_DATABASE_URL set
 cargo run -p mezgeb-sim -- --seed 1 --ops 10000
+cargo run -p mezgeb-cli -- migrate --lint   # if you added a migration
 ```
 
 The rules the code follows:
@@ -82,6 +83,12 @@ The rules the code follows:
 - **The database schema** changes only through a new migration in
   `migrations/`, with its `down` script. Never edit a migration that has
   been merged.
+- **A migration must be lock-safe and expand/contract**
+  ([ADR-0033](docs/adr/0033-deployment-and-ci-cd.md)): it must not lock or
+  rewrite a big table, or break a still-running old version. `mezgeb-cli
+  migrate --lint` enforces this in CI; a genuinely safe statement it flags is
+  waived with a reviewed `-- mezgeb:lint-allow <rule>: <reason>`. See the
+  [deploy runbook](docs/runbooks/deploy.md).
 
 ## Pull requests
 
