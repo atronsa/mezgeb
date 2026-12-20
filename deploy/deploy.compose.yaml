@@ -1,0 +1,51 @@
+# The deploy stack for a zero-downtime deploy demonstration (step 3.11,
+# ADR-0033). It brings up the pieces that stay put across a deploy — the
+# database and the reverse proxy — on a fixed network. The mezgeb-api colours
+# (blue/green) are not here: scripts/deploy.sh starts and swaps them on this
+# same network.
+#
+#   docker compose -f deploy/deploy.compose.yaml up -d        # db + proxy
+#   scripts/deploy.sh --image mezgeb-api:<tag>                # deploy a version
+#   scripts/deploy.sh --rollback                              # flip back
+#
+# This mirrors a staging host (a managed database and a load balancer that stay
+# up while versions come and go). The passwords here are for a local
+# demonstration only; staging and production set their own from a secret store
+# (step 3.12).
+services:
+  postgres:
+    image: postgres:18-alpine
+    shm_size: 1gb
+    environment:
+      POSTGRES_PASSWORD: postgres
+    volumes:
+      - ../db/init:/docker-entrypoint-initdb.d:ro
+      - mezgeb-deploy-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres"]
+      interval: 2s
+      timeout: 5s
+      retries: 30
+    networks:
+      - deploy
+
+  proxy:
+    image: nginx:1.27-alpine
+    container_name: mezgeb-proxy
+    ports:
+      - "8080:8080"
+    volumes:
+      - ./proxy/nginx.conf:/etc/nginx/nginx.conf:ro
+      - ./proxy/active:/etc/nginx/active:ro
+    depends_on:
+      postgres:
+        condition: service_healthy
+    networks:
+      - deploy
+
+networks:
+  deploy:
+    name: mezgeb-deploy
+
+volumes:
+  mezgeb-deploy-data:
