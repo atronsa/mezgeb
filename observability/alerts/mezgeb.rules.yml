@@ -1,0 +1,101 @@
+# Prometheus alerting rules for the mezgeb ledger (step 3.09, ADR-0031).
+#
+# Every alert carries a runbook_url (the step's acceptance criterion). The
+# thresholds here are starting points: tune each one in staging by inducing its
+# condition (step 3.09 §5) before relying on it. The runbook is
+# docs/runbooks/observability.md; its anchors match the runbook_url fragments.
+#
+# Scrape the service's /metrics endpoint (MEZGEB_METRICS_DATABASE_URL must be
+# set for the financial metrics to appear).
+
+groups:
+  - name: mezgeb-financial-integrity
+    rules:
+      - alert: MezgebVerificationDirty
+        expr: mezgeb_verify_last_clean == 0
+        for: 1m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Balance verification is dirty"
+          description: "The most recent verification run found a discrepancy. The ledger's integrity is in question; stop and investigate before trusting balances."
+          runbook_url: "https://github.com/atronsa/mezgeb/blob/main/docs/runbooks/observability.md#verification-dirty"
+
+      - alert: MezgebVerificationStale
+        # No clean (or dirty) run recorded recently: the verifier has stalled.
+        expr: mezgeb_verify_last_run_age_seconds > 86400 or absent(mezgeb_verify_last_run_age_seconds)
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Verification has not run in over a day"
+          description: "The verifier is not recording runs. A silent stall means a discrepancy could go unnoticed."
+          runbook_url: "https://github.com/atronsa/mezgeb/blob/main/docs/runbooks/observability.md#verification-stale"
+
+      - alert: MezgebCheckpointStale
+        expr: mezgeb_checkpoint_age_seconds > 172800 or absent(mezgeb_checkpoint_age_seconds)
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "No signed checkpoint in over two days"
+          description: "Period close / checkpoint signing has stopped advancing the tamper-evidence chain."
+          runbook_url: "https://github.com/atronsa/mezgeb/blob/main/docs/runbooks/observability.md#checkpoint-stale"
+
+      - alert: MezgebSuspenseHigh
+        # Per currency; abs() so a debit or credit imbalance both fire. Minor
+        # units — tune the threshold per currency in staging.
+        expr: abs(mezgeb_suspense_balance_minor) > 1000000
+        for: 15m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Suspense balance is above threshold ({{ $labels.currency }})"
+          description: "Unidentified funds or unexplained bank debits are accumulating in suspense (9010/9040). Each santim should be explained and cleared."
+          runbook_url: "https://github.com/atronsa/mezgeb/blob/main/docs/runbooks/observability.md#suspense-high"
+
+      - alert: MezgebClearingItemsStuck
+        expr: mezgeb_clearing_oldest_age_seconds > 604800
+        for: 1h
+        labels:
+          severity: warning
+        annotations:
+          summary: "A clearing item under {{ $labels.code }} has been open over a week"
+          description: "An open item in a clearing/suspense account is ageing without resolution."
+          runbook_url: "https://github.com/atronsa/mezgeb/blob/main/docs/runbooks/observability.md#clearing-stuck"
+
+      - alert: MezgebUnresolvedConflicts
+        expr: mezgeb_offline_disputes_open{reason="conflict"} > 0
+        for: 30m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Unresolved offline conflicts awaiting an operator decision"
+          description: "One or more frozen-device conflict cases are open and need resolution (paid or refused)."
+          runbook_url: "https://github.com/atronsa/mezgeb/blob/main/docs/runbooks/observability.md#unresolved-conflicts"
+
+  - name: mezgeb-health
+    rules:
+      - alert: MezgebWorkerStalled
+        # The periodic worker stopped making progress. This is the step's exit
+        # gate: stall the worker and this fires within the agreed bound.
+        expr: time() - mezgeb_worker_last_progress_timestamp_seconds > 600
+        for: 1m
+        labels:
+          severity: critical
+        annotations:
+          summary: "The {{ $labels.worker }} worker has stalled"
+          description: "A periodic worker has not made progress for over ten minutes. Expiry, returns and gap timeouts are not being processed."
+          runbook_url: "https://github.com/atronsa/mezgeb/blob/main/docs/runbooks/observability.md#worker-stalled"
+
+      - alert: MezgebHighErrorRate
+        expr: |
+          sum(rate(mezgeb_http_requests_total{status="5xx"}[5m]))
+            / sum(rate(mezgeb_http_requests_total[5m])) > 0.05
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: "Over 5% of requests are failing with 5xx"
+          description: "The service is returning server errors at an elevated rate."
+          runbook_url: "https://github.com/atronsa/mezgeb/blob/main/docs/runbooks/observability.md#high-error-rate"
