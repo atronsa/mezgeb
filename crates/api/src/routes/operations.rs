@@ -126,6 +126,7 @@ async fn operation(
             ));
         }
     }
+    let template_name = template.to_string();
     let request = OperationRequest {
         template,
         accounts,
@@ -136,7 +137,9 @@ async fn operation(
     };
     let draft = state.registry.draft(&request, &view)?;
     drop(conn);
-    post_draft(&state, caller, key, draft).await
+    let response = post_draft(&state, caller, key, draft).await?;
+    state.metrics.record_posting(&template_name);
+    Ok(response)
 }
 
 /// Posts a draft as the caller, idempotently, and answers with the entry. When

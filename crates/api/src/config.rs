@@ -3,6 +3,7 @@
 //! | Variable | Default | Meaning |
 //! |---|---|---|
 //! | `MEZGEB_DATABASE_URL` | required | PostgreSQL, as `mezgeb_app` |
+//! | `MEZGEB_METRICS_DATABASE_URL` | none | Read-only DSN (as `mezgeb_readonly`) for the `/metrics` financial scrape; without it, only technical metrics are exported |
 //! | `MEZGEB_LISTEN` | `0.0.0.0:8080` | Address to listen on |
 //! | `MEZGEB_CHART` | `charts/wallet-provider.toml` | The chart of accounts |
 //! | `MEZGEB_TOKEN_TTL_SECONDS` | `900` | How long an access token lives |
@@ -30,6 +31,10 @@ use crate::auth::rate::{AddressLimit, AddressSource};
 #[derive(Debug, Clone)]
 pub struct Config {
     pub database_url: String,
+    /// The read-only DSN the `/metrics` scrape uses for the financial metrics
+    /// (as `mezgeb_readonly`). Optional: without it, only technical metrics are
+    /// exported.
+    pub metrics_database_url: Option<String>,
     pub listen: SocketAddr,
     pub chart: PathBuf,
     pub token_ttl: Duration,
@@ -66,6 +71,7 @@ impl Config {
     pub fn from_env() -> Result<Config, String> {
         Ok(Config {
             database_url: var("MEZGEB_DATABASE_URL").ok_or("MEZGEB_DATABASE_URL is required")?,
+            metrics_database_url: var("MEZGEB_METRICS_DATABASE_URL"),
             listen: var("MEZGEB_LISTEN")
                 .unwrap_or_else(|| "0.0.0.0:8080".to_owned())
                 .parse()

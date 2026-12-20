@@ -77,9 +77,28 @@ async fn run() -> Result<(), String> {
     };
     drop(conn);
     tracing::info!(key_id = signer.key_id(), "signing key loaded");
+    // A shared contention counter the engine feeds on every post, read at the
+    // /metrics scrape (ADR-0031).
+    let retry_stats = Arc::new(mezgeb_engine::RetryStats::default());
     let options = PostOptions {
         signer: Some(Arc::new(signer)),
+        stats: Some(retry_stats.clone()),
         ..PostOptions::default()
+    };
+    // A small read-only pool for the financial scrape, if configured.
+    let metrics_pool = match &config.metrics_database_url {
+        Some(url) => Some(
+            PgPoolOptions::new()
+                .max_connections(2)
+                .acquire_timeout(config.request_timeout)
+                .connect(url)
+                .await
+                .map_err(|e| format!("cannot connect the metrics (read-only) pool: {e}"))?,
+        ),
+        None => {
+            tracing::info!("no MEZGEB_METRICS_DATABASE_URL: /metrics omits the financial metrics");
+            None
+        }
     };
     // Group-commit batching (ADR-0022), on only when MEZGEB_BATCH_MAX >= 2
     // (off by default).
@@ -102,6 +121,8 @@ async fn run() -> Result<(), String> {
     });
     let state = AppState {
         pool,
+        metrics_pool,
+        metrics: Arc::new(mezgeb_api::metrics::Metrics::new()),
         chart: Arc::new(chart),
         permissions: Arc::new(permissions),
         token_ttl: config.token_ttl,
