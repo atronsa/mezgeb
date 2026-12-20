@@ -11,6 +11,8 @@ mezgeb-engine.workspace = true
 mezgeb-offline.workspace = true
 # settle drafts the settlement_hold template to place a merchant's payout.
 mezgeb-ops.workspace = true
+# The migration linter (migrate --lint) matches DDL patterns in migration SQL.
+regex = "1"
 serde.workspace = true
 sqlx.workspace = true
 # RFC 3339 statement windows, parsed and formatted as in the API.
