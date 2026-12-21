@@ -114,15 +114,17 @@ impl IssuerKey {
     }
 }
 
-/// Every issuer key ever used, oldest first: its ID, compressed public
-/// key, and when it was added, in µs. Devices and payees verify vouchers
-/// and certificates with them.
+/// Every live issuer key, oldest first: its ID, compressed public key, and
+/// when it was added, in µs. Devices and payees verify vouchers and
+/// certificates with them. A **revoked** key is left out (step 3.12,
+/// [`revoke_issuer_key`]): dropping it from the published trust list is what
+/// makes clients stop honouring vouchers and certificates signed by it.
 pub async fn issuer_keys(
     conn: &mut PgConnection,
 ) -> Result<Vec<(String, Vec<u8>, Timestamp)>, LedgerError> {
     let rows = sqlx::query(
         "SELECT key_id, public_key, (extract(epoch FROM added_at) * 1000000)::bigint AS added
-           FROM offline_issuer_keys ORDER BY added_at, key_id",
+           FROM offline_issuer_keys WHERE revoked_at IS NULL ORDER BY added_at, key_id",
     )
     .fetch_all(&mut *conn)
     .await
@@ -136,6 +138,41 @@ pub async fn issuer_keys(
             ))
         })
         .collect()
+}
+
+/// Revoke an offline issuer key: it is removed from the published trust list
+/// (so vouchers and device certificates signed by it are no longer honoured)
+/// and the service refuses to issue with it. Idempotent — returns `true` if
+/// this call revoked a live key, `false` if there was no such live key (already
+/// revoked, or unknown). Use when the issuer key may be compromised (TM-14);
+/// outstanding vouchers signed by it die with it, so re-issue after rotating
+/// (docs/runbooks/key-rotation.md).
+pub async fn revoke_issuer_key(conn: &mut PgConnection, key_id: &str) -> Result<bool, LedgerError> {
+    let result = sqlx::query(
+        "UPDATE offline_issuer_keys SET revoked_at = clock_timestamp()
+           WHERE key_id = $1 AND revoked_at IS NULL",
+    )
+    .bind(key_id)
+    .execute(&mut *conn)
+    .await
+    .map_err(db)?;
+    Ok(result.rows_affected() == 1)
+}
+
+/// Whether an issuer key is revoked. `true` only for a key that exists and has
+/// been revoked; an unknown key id is `false`.
+pub async fn issuer_key_revoked(
+    conn: &mut PgConnection,
+    key_id: &str,
+) -> Result<bool, LedgerError> {
+    let revoked: Option<bool> = sqlx::query_scalar(
+        "SELECT revoked_at IS NOT NULL FROM offline_issuer_keys WHERE key_id = $1",
+    )
+    .bind(key_id)
+    .fetch_optional(&mut *conn)
+    .await
+    .map_err(db)?;
+    Ok(revoked.unwrap_or(false))
 }
 
 /// Why an offline request was refused.
