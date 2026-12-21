@@ -11,6 +11,7 @@ The decisions behind all of this are [ADR-0036](../adr/0036-client-integration-a
 |---|---|
 | [Account and transaction mapping](account-mapping.md) | Each legacy account kind → a chart account code, and each legacy transaction type → a Mezgeb resolution (template, engine-produced, opening, reversal, operator). Gaps and mismatches, listed and resolved. |
 | [Client integration spec](client-integration.md) | What the client builds: the intent table, the ledger client, idempotency keys from legacy transaction ids, the event consumer, and the cutover plan with rollback. |
+| [Historical replay and verification](historical-replay.md) | `mezgeb-cli import`: replay a legacy snapshot through the mapped templates, keyed on the legacy ids, and prove every balance matches or is an explained exception (step 3.14, [ADR-0037](../adr/0037-historical-replay-and-verification.md)). |
 
 ## The mapping is data, and it is scanned
 
