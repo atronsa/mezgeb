@@ -4,6 +4,7 @@
 //! mezgeb-cli verify --chain [--checkpoints DIR]
 //! mezgeb-cli checkpoint export --dir DIR
 //! mezgeb-cli key generate --out FILE
+//! mezgeb-cli key revoke --key-id ID
 //! ```
 //!
 //! `verify --chain` recomputes the hash chains of the journal and the audit
@@ -20,39 +21,64 @@
 //! `key generate` writes a new signing key's seed, in hex, to a file that
 //! must not exist yet. Keep it like any secret; the service and
 //! `close-period` read it from `MEZGEB_SIGNING_KEY_FILE`.
+//!
+//! `key revoke` marks a signing key compromised or retired (step 3.12): it may
+//! no longer sign new checkpoints, so `close-period` refuses it. The key stays
+//! recorded, so signatures it made before revocation still verify. Rotate to a
+//! fresh key alongside. Connect as `mezgeb_owner` (revocation is an UPDATE).
 
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
-use mezgeb_engine::{Checkpoint, Signer, checkpoints, verify_chains};
+use mezgeb_engine::{Checkpoint, Signer, checkpoints, revoke_signing_key, verify_chains};
 use sqlx::PgConnection;
 
 /// A parsed `checkpoint` or `key` command.
 #[derive(Debug, PartialEq, Eq)]
 pub enum ChainCommand {
-    Export { dir: PathBuf },
-    Generate { out: PathBuf },
+    Export {
+        dir: PathBuf,
+    },
+    Generate {
+        out: PathBuf,
+    },
+    /// Revoke a signing key: it may no longer sign new checkpoints (step 3.12).
+    Revoke {
+        key_id: String,
+    },
 }
 
 pub const USAGE: &str = "       mezgeb-cli checkpoint export --dir DIR [--database-url URL]\n       \
-     mezgeb-cli key generate --out FILE";
+     mezgeb-cli key generate --out FILE\n       \
+     mezgeb-cli key revoke --key-id ID [--database-url URL]";
 
 pub fn parse(group: &str, args: &[String]) -> Result<ChainCommand, String> {
     let usage = || format!("usage:\n{USAGE}");
     let mut args = args.iter();
     let verb = args.next().map(String::as_str);
     let mut path = None;
+    let mut key_id = None;
     while let Some(arg) = args.next() {
         match (verb, arg.as_str()) {
             (Some("export"), "--dir") | (Some("generate"), "--out") => {
                 path = Some(PathBuf::from(args.next().ok_or_else(usage)?));
             }
+            (Some("revoke"), "--key-id") => {
+                key_id = Some(args.next().ok_or_else(usage)?.clone());
+            }
             _ => return Err(format!("unknown argument {arg:?}\n{}", usage())),
         }
     }
-    match (group, verb, path) {
-        ("checkpoint", Some("export"), Some(dir)) => Ok(ChainCommand::Export { dir }),
-        ("key", Some("generate"), Some(out)) => Ok(ChainCommand::Generate { out }),
+    match (group, verb) {
+        ("checkpoint", Some("export")) => path
+            .map(|dir| ChainCommand::Export { dir })
+            .ok_or_else(usage),
+        ("key", Some("generate")) => path
+            .map(|out| ChainCommand::Generate { out })
+            .ok_or_else(usage),
+        ("key", Some("revoke")) => key_id
+            .map(|key_id| ChainCommand::Revoke { key_id })
+            .ok_or_else(usage),
         _ => Err(usage()),
     }
 }
@@ -89,6 +115,25 @@ pub async fn verify(conn: &mut PgConnection, copies: Option<&Path>) -> Result<bo
         .map_err(|e| format!("chain verification failed to run: {e}"))?;
     print!("{report}");
     Ok(report.is_clean())
+}
+
+/// Revoke a signing key so it can no longer sign new checkpoints (step 3.12).
+/// The key stays recorded, so signatures it made before revocation still
+/// verify. `true` if a live key was revoked, `false` if there was no such live
+/// key (already revoked, or unknown).
+pub async fn revoke(conn: &mut PgConnection, key_id: &str) -> Result<(bool, String), String> {
+    let revoked = revoke_signing_key(conn, key_id)
+        .await
+        .map_err(|e| format!("could not revoke the signing key: {e}"))?;
+    let out = if revoked {
+        format!(
+            "signing key {key_id} revoked: it will not sign new checkpoints. Rotate to a fresh \
+             key (mezgeb-cli key generate) and update MEZGEB_SIGNING_KEY_FILE.\n"
+        )
+    } else {
+        format!("no live signing key {key_id} to revoke (already revoked, or unknown).\n")
+    };
+    Ok((revoked, out))
 }
 
 /// Runs a `checkpoint` command; `true` when nothing disagreed.
@@ -158,10 +203,18 @@ mod tests {
                 out: "k.hex".into()
             })
         );
+        assert_eq!(
+            parse("key", &args(&["revoke", "--key-id", "d38f7234d5cb807e"])),
+            Ok(ChainCommand::Revoke {
+                key_id: "d38f7234d5cb807e".into()
+            })
+        );
         for (group, bad) in [
             ("checkpoint", &["export"][..]),
             ("checkpoint", &["export", "--out", "x"]),
             ("key", &["generate", "--dir", "x"]),
+            ("key", &["revoke"]),
+            ("key", &["revoke", "--out", "x"]),
             ("key", &["rotate"]),
         ] {
             assert!(parse(group, &args(bad)).is_err(), "{group} {bad:?}");
