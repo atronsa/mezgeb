@@ -90,15 +90,26 @@ fn every_legacy_transaction_type_is_mapped_exactly_once() {
     let prod = production();
     let txn: TransactionMap = toml::from_str(TRANSACTION_MAP).expect("transaction-map.toml parses");
 
-    let produced: BTreeSet<&str> = prod.transaction_type.iter().map(|t| t.name.as_str()).collect();
+    let produced: BTreeSet<&str> = prod
+        .transaction_type
+        .iter()
+        .map(|t| t.name.as_str())
+        .collect();
 
     // No duplicate mapping entries.
     let mut seen: BTreeMap<&str, usize> = BTreeMap::new();
     for e in &txn.map {
         *seen.entry(e.legacy.as_str()).or_default() += 1;
     }
-    let dups: Vec<&&str> = seen.iter().filter(|(_, n)| **n > 1).map(|(k, _)| k).collect();
-    assert!(dups.is_empty(), "transaction types mapped more than once: {dups:?}");
+    let dups: Vec<&&str> = seen
+        .iter()
+        .filter(|(_, n)| **n > 1)
+        .map(|(k, _)| k)
+        .collect();
+    assert!(
+        dups.is_empty(),
+        "transaction types mapped more than once: {dups:?}"
+    );
 
     let mapped: BTreeSet<&str> = seen.keys().copied().collect();
 
@@ -194,8 +205,15 @@ fn every_legacy_account_kind_is_mapped_exactly_once() {
     for e in &acct.map {
         *seen.entry(e.legacy.as_str()).or_default() += 1;
     }
-    let dups: Vec<&&str> = seen.iter().filter(|(_, n)| **n > 1).map(|(k, _)| k).collect();
-    assert!(dups.is_empty(), "account kinds mapped more than once: {dups:?}");
+    let dups: Vec<&&str> = seen
+        .iter()
+        .filter(|(_, n)| **n > 1)
+        .map(|(k, _)| k)
+        .collect();
+    assert!(
+        dups.is_empty(),
+        "account kinds mapped more than once: {dups:?}"
+    );
 
     let mapped: BTreeSet<&str> = seen.keys().copied().collect();
 
