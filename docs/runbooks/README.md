@@ -19,3 +19,4 @@ and the decision behind it.
 | [observability.md](observability.md) | When an alert fires: what each metric and alert means and how to resolve it; the stalled-worker exit-gate drill (step 3.09) |
 | [disaster-recovery.md](disaster-recovery.md) | Restoring the ledger from backups and proving it with verify; point-in-time restore; the monthly restore drill (step 3.10) |
 | [deploy.md](deploy.md) | Shipping a new version: the lock-safe-migration lint, the signed image, the health-gated blue/green deploy and rollback (step 3.11) |
+| [key-rotation.md](key-rotation.md) | Rotating and (on compromise) revoking the signing key, the offline issuer key, API credentials and database passwords (step 3.12) |
