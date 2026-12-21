@@ -3,6 +3,7 @@
 //!
 //! ```text
 //! mezgeb-cli offline key generate --out FILE
+//! mezgeb-cli offline key revoke --key-id ID
 //! mezgeb-cli offline tier CLIENT A|B|C --enable [--max ETB] [--lifetime-hours N]
 //! mezgeb-cli offline tier CLIENT A|B|C --disable
 //! mezgeb-cli offline device freeze|unfreeze|lost|revoke DEVICE_ID [--reason TEXT]
@@ -13,6 +14,10 @@
 //!
 //! - `key generate` writes a new P-256 issuer key for
 //!   `MEZGEB_OFFLINE_ISSUER_KEY_FILE`. It never overwrites a file.
+//! - `key revoke` retires an issuer key (step 3.12): it drops out of the
+//!   published trust list, so its vouchers and device certificates are no
+//!   longer honoured. Rotate to a fresh key and re-issue. Connect as
+//!   `mezgeb_owner` (revocation is an UPDATE).
 //! - `tier` sets a client's limits for a tier, at or below the protocol's
 //!   maxima, or disables it. Tier C (software keys) is off until enabled.
 //!   Connect as `mezgeb_admin`.
@@ -35,8 +40,8 @@ use std::path::PathBuf;
 
 use mezgeb_core::DeviceId;
 use mezgeb_engine::{
-    DeviceStatus, IssuerKey, escrow_findings, set_device_status, set_late_deadline,
-    set_offline_fee, set_tier_limits,
+    DeviceStatus, IssuerKey, escrow_findings, revoke_issuer_key, set_device_status,
+    set_late_deadline, set_offline_fee, set_tier_limits,
 };
 use mezgeb_offline::{Tier, TierLimits};
 use sqlx::PgConnection;
@@ -44,6 +49,7 @@ use sqlx::PgConnection;
 use crate::clients::{audit, client_named};
 
 pub const USAGE: &str = "       mezgeb-cli offline key generate --out FILE\n       \
+     mezgeb-cli offline key revoke --key-id ID [--database-url URL]\n       \
      mezgeb-cli offline tier CLIENT A|B|C --enable [--max ETB] [--lifetime-hours N] | --disable \
      [--database-url URL]\n       \
      mezgeb-cli offline device freeze|unfreeze|lost|revoke DEVICE_ID [--reason TEXT] \
@@ -57,6 +63,11 @@ pub const USAGE: &str = "       mezgeb-cli offline key generate --out FILE\n    
 pub enum OfflineCommand {
     GenerateKey {
         out: PathBuf,
+    },
+    /// Revoke an offline issuer key: it drops out of the trust list, so
+    /// vouchers and certificates signed by it are no longer honoured (3.12).
+    RevokeKey {
+        key_id: String,
     },
     Tier {
         client: String,
@@ -103,10 +114,12 @@ pub fn parse(args: &[String]) -> Result<OfflineCommand, String> {
         (None, false, false, None, None, None);
     let mut bps = None;
     let mut days = None;
+    let mut key_id = None;
     let mut args = args.iter();
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--out" => out = Some(PathBuf::from(args.next().ok_or_else(usage)?)),
+            "--key-id" => key_id = Some(args.next().ok_or("--key-id needs a key ID")?.clone()),
             "--enable" => enable = true,
             "--disable" => disable = true,
             "--max" => {
@@ -150,6 +163,9 @@ pub fn parse(args: &[String]) -> Result<OfflineCommand, String> {
     match words.as_slice() {
         ["key", "generate"] => Ok(OfflineCommand::GenerateKey {
             out: out.ok_or(format!("key generate needs --out FILE\n{}", usage()))?,
+        }),
+        ["key", "revoke"] => Ok(OfflineCommand::RevokeKey {
+            key_id: key_id.ok_or(format!("key revoke needs --key-id ID\n{}", usage()))?,
         }),
         ["tier", client, tier] => {
             let tier: Tier = tier.parse().map_err(|e| format!("{e}\n{}", usage()))?;
@@ -233,6 +249,32 @@ pub async fn run(
     let mut out = String::new();
     match command {
         OfflineCommand::GenerateKey { out: path } => return Ok((generate(&path)?, true)),
+        OfflineCommand::RevokeKey { key_id } => {
+            let revoked = revoke_issuer_key(conn, &key_id)
+                .await
+                .map_err(|e| e.to_string())?;
+            if revoked {
+                audit(
+                    conn,
+                    "offline.key.revoke",
+                    None,
+                    format!("issuer_key:{key_id}"),
+                    r#"{"after":{"revoked":true}}"#.to_owned(),
+                )
+                .await?;
+                let _ = writeln!(
+                    out,
+                    "issuer key {key_id} revoked: it is out of the trust list, so its vouchers and \
+                     certificates are no longer honoured. Rotate to a fresh key and re-issue."
+                );
+            } else {
+                let _ = writeln!(
+                    out,
+                    "no live issuer key {key_id} to revoke (already revoked, or unknown)."
+                );
+            }
+            return Ok((out, revoked));
+        }
         OfflineCommand::Tier {
             client,
             tier,
@@ -356,6 +398,16 @@ mod tests {
             OfflineCommand::GenerateKey {
                 out: "issuer.hex".into()
             }
+        );
+        assert_eq!(
+            parse(&args(&["key", "revoke", "--key-id", "9f1c2d3e4a5b6c7d"]))?,
+            OfflineCommand::RevokeKey {
+                key_id: "9f1c2d3e4a5b6c7d".into()
+            }
+        );
+        assert!(
+            parse(&args(&["key", "revoke"])).is_err(),
+            "key revoke needs --key-id"
         );
         assert_eq!(
             parse(&args(&["tier", "acme", "C", "--enable", "--max", "150.5"]))?,

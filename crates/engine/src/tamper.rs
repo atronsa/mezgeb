@@ -570,6 +570,43 @@ pub async fn signing_keys(
         .collect()
 }
 
+/// Revoke a signing key (step 3.12, ADR-0034): it must no longer sign new
+/// receipts or checkpoints. The key stays in `signing_keys` so signatures it
+/// made *before* revocation remain verifiable (unlike an issuer key, a receipt
+/// key's job is to verify past signatures, not to authorise future value), but
+/// the operator's `close-period` refuses to sign with it, so the compromised
+/// key cannot mint new signed history. Idempotent — `true` if this call revoked
+/// a live key. Rotate to a fresh key alongside (docs/runbooks/key-rotation.md).
+pub async fn revoke_signing_key(
+    conn: &mut PgConnection,
+    key_id: &str,
+) -> Result<bool, LedgerError> {
+    let result = sqlx::query(
+        "UPDATE signing_keys SET revoked_at = clock_timestamp()
+           WHERE key_id = $1 AND revoked_at IS NULL",
+    )
+    .bind(key_id)
+    .execute(&mut *conn)
+    .await
+    .map_err(db)?;
+    Ok(result.rows_affected() == 1)
+}
+
+/// Whether a signing key is revoked. `true` only for a key that exists and has
+/// been revoked; an unknown key id is `false` (it has signed nothing).
+pub async fn signing_key_revoked(
+    conn: &mut PgConnection,
+    key_id: &str,
+) -> Result<bool, LedgerError> {
+    let revoked: Option<bool> =
+        sqlx::query_scalar("SELECT revoked_at IS NOT NULL FROM signing_keys WHERE key_id = $1")
+            .bind(key_id)
+            .fetch_optional(&mut *conn)
+            .await
+            .map_err(db)?;
+    Ok(revoked.unwrap_or(false))
+}
+
 // ------------------------------------------------------------------ verification
 
 /// What chain verification found.
