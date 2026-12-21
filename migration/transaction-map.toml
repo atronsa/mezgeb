@@ -1,0 +1,201 @@
+# Legacy transaction type -> Mezgeb resolution.
+#
+# Every distinct legacy transaction type in migration/production-types.toml has
+# exactly one entry here, and no entry names a type that is not in that extract.
+# The scan in crates/ops/tests/migration_map.rs enforces both directions, so
+# this file and the extract cannot drift apart. Prose: docs/migration/account-mapping.md.
+#
+# Fields:
+#   legacy      the legacy transaction type (matches production-types.toml)
+#   resolution  how the legacy type lands in Mezgeb:
+#                 template  -> a client-postable posting template; `template`
+#                              must be set and must be in mezgeb_ops::client_postable()
+#                 engine    -> produced by a Mezgeb subsystem, not a client post
+#                              (reconciliation, the period-close control plane);
+#                              `template` may be set and must then be a RELEASED
+#                              template; `subsystem` names the producer
+#                 opening   -> seeded once as an opening balance by the replay
+#                              (step 3.14); no live client post
+#                 reversal  -> a legacy in-place edit becomes an append-only
+#                              reversal plus corrected re-post (step 1.12)
+#                 operator  -> posted by an operator tool, not the client; used
+#                              where no template exists yet (a gap)
+#   template    the template name, for resolution = template | engine
+#   subsystem   the producing subsystem, for resolution = engine
+#   gap         true if this type is not yet fully handled and needs a decision
+#               before cutover; such an entry MUST carry notes explaining it
+#   notes       short rationale / open question
+
+# -- Deposits and suspense -------------------------------------------------
+
+[[map]]
+legacy = "wallet_topup_bank"
+resolution = "template"
+template = "deposit_confirmed.v1"
+notes = "Customer top-up the bank has matched to a wallet: Dr 1010, Cr 2010:cust-<id>."
+
+[[map]]
+legacy = "deposit_unmatched"
+resolution = "template"
+template = "deposit_unmatched.v1"
+notes = "Money in the bank the legacy system could not match to a wallet: Dr 1010, Cr 9010:sus-<id>."
+
+[[map]]
+legacy = "suspense_cleared"
+resolution = "template"
+template = "suspense_resolve.v1"
+notes = "A suspense item later identified and moved to its owner, or returned."
+
+# -- Transfers and payments ------------------------------------------------
+
+[[map]]
+legacy = "p2p_send"
+resolution = "template"
+template = "p2p_transfer.v1"
+notes = "Wallet-to-wallet transfer between two customers: Dr 2010:cust-<from>, Cr 2010:cust-<to>."
+
+[[map]]
+legacy = "merchant_payment"
+resolution = "template"
+template = "merchant_payment.v1"
+notes = "Customer pays a merchant, fee retained: Dr 2010:cust, Cr 2030:merch + Cr 4010."
+
+[[map]]
+legacy = "invoice_settled"
+resolution = "template"
+template = "payment_request_settle.v1"
+notes = "A merchant-raised payment request the customer settles; same money shape as merchant_payment with a request id."
+
+[[map]]
+legacy = "refund"
+resolution = "template"
+template = "merchant_refund.v1"
+notes = "Merchant refunds a customer, fee reversed: Dr 2030:merch + Dr 4010, Cr 2010:cust."
+
+# -- Withdrawals (lifecycle) ----------------------------------------------
+
+[[map]]
+legacy = "withdrawal_requested"
+resolution = "template"
+template = "withdrawal_request.v1"
+notes = "Customer commits funds to a payout: Dr 2010:cust, Cr 2020:wd-<id>."
+
+[[map]]
+legacy = "withdrawal_sent"
+resolution = "template"
+template = "withdrawal_sent.v1"
+notes = "Payout submitted to the bank: Dr 2020:wd-<id>, Cr 9030:wdt-<id>."
+
+[[map]]
+legacy = "withdrawal_confirmed"
+resolution = "template"
+template = "withdrawal_confirmed.v1"
+notes = "Bank confirms the payout left: Dr 9030:wdt-<id>, Cr 1010."
+
+[[map]]
+legacy = "withdrawal_failed"
+resolution = "template"
+template = "withdrawal_failed.v1"
+notes = "Bank rejects the payout; funds returned to the wallet. Covers the legacy 'returned' case too."
+
+# -- Disputes / chargebacks -----------------------------------------------
+
+[[map]]
+legacy = "chargeback_opened"
+resolution = "template"
+template = "dispute_open.v1"
+notes = "Payer disputes a merchant payment; merchant funds held: Dr 2030:merch, Cr 2060:dsp-<id>."
+
+[[map]]
+legacy = "chargeback_resolved_customer"
+resolution = "template"
+template = "dispute_resolve_payer.v1"
+notes = "Dispute decided for the payer; held funds returned to the customer."
+
+[[map]]
+legacy = "chargeback_resolved_merchant"
+resolution = "template"
+template = "dispute_resolve_merchant.v1"
+notes = "Dispute decided for the merchant; held funds released back to the merchant."
+
+# -- Merchant settlement (lifecycle) --------------------------------------
+
+[[map]]
+legacy = "settlement_initiated"
+resolution = "template"
+template = "settlement_hold.v1"
+notes = "Merchant balance committed to a settlement payout: Dr 2030:merch, Cr 2040:stl-<cycle>."
+
+[[map]]
+legacy = "settlement_paid"
+resolution = "template"
+template = "settlement_sent.v1"
+notes = "Settlement payout sent to the merchant's bank: Dr 2040:stl-<cycle>, Cr 1010."
+
+[[map]]
+legacy = "settlement_failed"
+resolution = "template"
+template = "settlement_failed.v1"
+notes = "Settlement payout rejected before it left; merchant balance restored."
+
+[[map]]
+legacy = "settlement_returned"
+resolution = "template"
+template = "settlement_returned.v1"
+notes = "Settlement payout left and later bounced back; re-credited to the merchant."
+
+# -- Reconciliation items --------------------------------------------------
+
+[[map]]
+legacy = "bank_debit_flagged"
+resolution = "template"
+template = "bank_debit_unmatched.v1"
+notes = "A bank debit the ledger cannot explain, parked in 9040 until reconciliation resolves it (ADR-0020)."
+
+[[map]]
+legacy = "bank_debit_cleared"
+resolution = "template"
+template = "bank_debit_resolve.v1"
+notes = "A parked 9040 item later explained and cleared."
+
+[[map]]
+legacy = "bank_fee_charged"
+resolution = "engine"
+subsystem = "reconciliation"
+notes = "Bank charges (5020) are booked by Mezgeb's reconciliation when it finds the fee on the statement (ADR-0020), not by a client post. Legacy fee rows are re-derived by reconciliation during replay (3.14); they are not migrated as client intents."
+
+# -- Period close ----------------------------------------------------------
+
+[[map]]
+legacy = "daily_close"
+resolution = "engine"
+subsystem = "period-close"
+notes = "A legacy daily close is a control-plane status change in Mezgeb's accounting periods (step 2.05), not a money posting. No ledger entry migrates; Mezgeb closes its own periods after cutover."
+
+# -- Opening balances ------------------------------------------------------
+
+[[map]]
+legacy = "opening_balance"
+resolution = "opening"
+notes = "The single legacy opening entry is seeded once by the replay (3.14) as Mezgeb's opening balance, following the OB worked example, not posted as a live client intent."
+
+# -- Manual corrections ----------------------------------------------------
+
+[[map]]
+legacy = "manual_adjustment"
+resolution = "reversal"
+notes = "Legacy manual in-place edits have no direct template: Mezgeb is append-only. Each becomes a reversal of the mis-posting plus a corrected re-post (step 1.12), and each is flagged for operator review during replay rather than applied blind."
+
+# -- Gaps: types with no template yet (resolution decided, build pending) --
+
+[[map]]
+legacy = "goodwill_credit"
+resolution = "operator"
+gap = true
+notes = "GAP: customer compensation (5010, worked entry E14) has no client-postable template yet. Low volume. Resolution: operator-posted via an adjustment entry at cutover; a customer_compensation.vN template is a follow-up (not blocking, not client-driven). Tracked as open question OQ-1 in docs/migration/account-mapping.md."
+
+[[map]]
+legacy = "service_fee_charged"
+resolution = "operator"
+gap = true
+notes = "GAP/MISMATCH: service fee revenue (4020) is RESERVED — service fees are not enabled (ADR-0014). The legacy ledger charges them. Resolution: before cutover, enable service fees (a reviewed chart change opening 4020) and add a service_fee.vN template, OR re-classify these as payment fees (4010) if that is what they were. Decision gated on reviewing the anonymised sample. Tracked as OQ-2."

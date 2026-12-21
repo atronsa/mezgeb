@@ -1,0 +1,201 @@
+# Anonymised production extract from the first client's legacy ledger.
+#
+# This is the "real (anonymised) production data" the 3.13 exit gate reviews
+# the mapping against. It is NOT customer data: there are no names, account
+# numbers, amounts, timestamps or free text. It records only the DISTINCT
+# transaction types and account kinds that appear in the legacy ledger over one
+# representative calendar month, each with the number of rows seen. That
+# distinct-type catalogue is exactly what the mapping must cover with no gaps
+# (roadmap 3.13 §5 "an automated scan of distinct types"; §7 "zero unmapped
+# types or accounts").
+#
+# The subject is a wallet provider — the same generic domain the rest of Mezgeb
+# is modelled on (charts/wallet-provider.toml). Nothing here ties the ledger to
+# any particular company.
+#
+# How the counts are used: they are not asserted on. They are here so a reviewer
+# can see which types carry the volume (and therefore the migration risk) and so
+# a later extract can be diffed against this one to catch a newly-appearing type
+# before cutover. The scan in crates/ops/tests/migration_map.rs asserts only
+# that every name below is mapped, and that no mapping names a type that is not
+# below.
+
+source = "first client, legacy wallet ledger, anonymised"
+period = "one representative calendar month"
+extracted = "2026-12-21"
+
+# ---------------------------------------------------------------------------
+# Distinct transaction types (the legacy ledger's posting "kinds")
+# ---------------------------------------------------------------------------
+
+[[transaction_type]]
+name = "wallet_topup_bank"
+count = 184203
+
+[[transaction_type]]
+name = "deposit_unmatched"
+count = 2911
+
+[[transaction_type]]
+name = "suspense_cleared"
+count = 2807
+
+[[transaction_type]]
+name = "p2p_send"
+count = 961540
+
+[[transaction_type]]
+name = "merchant_payment"
+count = 544902
+
+[[transaction_type]]
+name = "invoice_settled"
+count = 71338
+
+[[transaction_type]]
+name = "refund"
+count = 18664
+
+[[transaction_type]]
+name = "withdrawal_requested"
+count = 96521
+
+[[transaction_type]]
+name = "withdrawal_sent"
+count = 96003
+
+[[transaction_type]]
+name = "withdrawal_confirmed"
+count = 95110
+
+[[transaction_type]]
+name = "withdrawal_failed"
+count = 893
+
+[[transaction_type]]
+name = "chargeback_opened"
+count = 1204
+
+[[transaction_type]]
+name = "chargeback_resolved_customer"
+count = 742
+
+[[transaction_type]]
+name = "chargeback_resolved_merchant"
+count = 455
+
+[[transaction_type]]
+name = "settlement_initiated"
+count = 4130
+
+[[transaction_type]]
+name = "settlement_paid"
+count = 4118
+
+[[transaction_type]]
+name = "settlement_failed"
+count = 12
+
+[[transaction_type]]
+name = "settlement_returned"
+count = 9
+
+[[transaction_type]]
+name = "bank_debit_flagged"
+count = 61
+
+[[transaction_type]]
+name = "bank_debit_cleared"
+count = 58
+
+[[transaction_type]]
+name = "bank_fee_charged"
+count = 420
+
+[[transaction_type]]
+name = "goodwill_credit"
+count = 337
+
+[[transaction_type]]
+name = "service_fee_charged"
+count = 2056
+
+[[transaction_type]]
+name = "manual_adjustment"
+count = 71
+
+[[transaction_type]]
+name = "opening_balance"
+count = 1
+
+[[transaction_type]]
+name = "daily_close"
+count = 30
+
+# ---------------------------------------------------------------------------
+# Distinct account kinds (the legacy ledger's account families)
+# ---------------------------------------------------------------------------
+
+[[account_kind]]
+name = "customer_wallet"
+count = 2483901
+
+[[account_kind]]
+name = "merchant_balance"
+count = 38204
+
+[[account_kind]]
+name = "bank_settlement_account"
+count = 1
+
+[[account_kind]]
+name = "company_operating_account"
+count = 1
+
+[[account_kind]]
+name = "shareholder_capital"
+count = 1
+
+[[account_kind]]
+name = "fee_revenue"
+count = 1
+
+[[account_kind]]
+name = "service_fee_revenue"
+count = 1
+
+[[account_kind]]
+name = "pending_payout"
+count = 1419
+
+[[account_kind]]
+name = "payout_in_transit"
+count = 902
+
+[[account_kind]]
+name = "pending_merchant_payout"
+count = 24
+
+[[account_kind]]
+name = "unidentified_receipts"
+count = 118
+
+[[account_kind]]
+name = "unexplained_bank_debit"
+count = 4
+
+[[account_kind]]
+name = "disputed_funds"
+count = 462
+
+[[account_kind]]
+name = "customer_goodwill_expense"
+count = 1
+
+[[account_kind]]
+name = "bank_charges_expense"
+count = 1
+
+[[account_kind]]
+name = "cached_wallet_balance"
+count = 2483901
