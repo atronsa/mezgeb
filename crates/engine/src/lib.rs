@@ -71,8 +71,8 @@ pub use metrics::{
 pub use offline::{
     Attestation, AttestationKind, Device, DeviceStatus, EscrowFinding, IssuedVoucher, IssuerKey,
     NewDevice, NewVoucher, OfflineError, Registered, VoucherStatus, escrow_findings, get_device,
-    get_voucher, issue_offline_voucher, issuer_keys, register_device, set_device_status,
-    set_tier_limits, tier_limits,
+    get_voucher, issue_offline_voucher, issuer_key_revoked, issuer_keys, register_device,
+    revoke_issuer_key, set_device_status, set_tier_limits, tier_limits,
 };
 pub use offline_exposure::{OfflineExposure, Pending, offline_exposure};
 pub use offline_lifecycle::{
@@ -108,7 +108,8 @@ pub use statements::{
 pub use store::PgStore;
 pub use tamper::{
     AuditEvent, ChainReport, Checkpoint, NewAuditEvent, Receipt, append_audit, audit_events,
-    checkpoints, receipt, record_checkpoint, signing_keys, verify_chains,
+    checkpoints, receipt, record_checkpoint, revoke_signing_key, signing_key_revoked, signing_keys,
+    verify_chains,
 };
 pub use verification::{Finding, Scope, VerificationReport, VerifyOptions, verify};
 pub use verify::{IntegrityReport, integrity_report};

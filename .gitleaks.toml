@@ -1,0 +1,48 @@
+# gitleaks configuration for Mezgeb (step 3.12, ADR-0034).
+#
+# Used by the secret-scan workflow (the repository) and the release workflow
+# (the built image). A clean scan is the roadmap 3.12 test "a secret scan of the
+# repo and images comes back clean".
+#
+# No real secret is ever committed or baked into the image (ADR-0033 §1,
+# ADR-0034 §1): configuration is read from the environment at runtime and
+# credentials live in the database as hashes. The allowlist below names the few
+# files that LOOK like secrets but are published, development-only material,
+# refused in production.
+
+title = "Mezgeb"
+
+[extend]
+# Start from gitleaks' built-in rules (specific patterns: cloud keys, private
+# keys, tokens). No generic high-entropy rule, so compiled binaries and system
+# files in the image do not trip it.
+useDefault = true
+
+[allowlist]
+description = "Published, development-only, or example/test material — never a real secret."
+# A finding is allowlisted when its matched text contains one of these: a
+# `key_id` is a PUBLIC identifier (the first 8 bytes of a public key's hash),
+# never secret, so example key_ids in code are not leaks.
+regexTarget = "match"
+regexes = [
+  '''key_id''',
+]
+paths = [
+  # The published development signing key. The service refuses it unless
+  # MEZGEB_ALLOW_DEVELOPMENT_KEY=true (F-05, fixed 2.16). Never used in prod.
+  '''deploy/signing\.dev\.hex''',
+  # Role passwords for local development and CI only; production sets its own
+  # from the secret store (db/init/01-roles.sql header; ADR-0035).
+  '''db/init/.*\.sql''',
+  # Development client/credential fixtures for the local compose stack.
+  '''deploy/clients\.dev\.toml''',
+  # Test key material is derived from fixed labels (SHA-256 of a string), not a
+  # real secret.
+  '''crates/.*/tests/.*''',
+  '''crates/.*/src/.*/tests?\.rs''',
+  # Documentation and examples only — public keys, example tokens and test
+  # vectors in the API spec, the Postman collection and the test-vector files.
+  '''openapi/.*''',
+  '''postman/.*''',
+  '''test-vectors/.*''',
+]
