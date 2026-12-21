@@ -11,6 +11,7 @@ review against the OWASP API Security Top 10 is in
 |---|---|
 | [asvs.md](asvs.md) | The OWASP ASVS 5.0 Level 2 self-assessment: every chapter, met or not, with its evidence |
 | [findings.md](findings.md) | Every finding of the security review, with its severity and status |
+| [secrets.md](secrets.md) | The secret inventory: every secret and key with its owner, location, rotation and tested rotation (step 3.12, [ADR-0034](../adr/0034-secrets-and-key-management.md)) |
 
 ## How it stays checked
 
