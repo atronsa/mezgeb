@@ -486,6 +486,19 @@ async fn run(command: Command) -> Result<bool, String> {
                 .map(mezgeb_engine::Signer::from_file)
                 .transpose()?;
             let mut conn = connect(url).await?;
+            // A revoked signing key must not sign a new checkpoint (step 3.12);
+            // check before closing, so it stops nothing half-way.
+            if let Some(signer) = &signer
+                && mezgeb_engine::signing_key_revoked(&mut conn, signer.key_id())
+                    .await
+                    .map_err(|e| format!("could not check the signing key: {e}"))?
+            {
+                return Err(format!(
+                    "the signing key {} is revoked and must not sign a new checkpoint; \
+                     rotate to a fresh key (mezgeb-cli key generate) and set MEZGEB_SIGNING_KEY_FILE",
+                    signer.key_id()
+                ));
+            }
             let report = close_period(&mut conn, &next)
                 .await
                 .map_err(|e| format!("the close failed to run: {e}"))?;
@@ -605,6 +618,12 @@ async fn run(command: Command) -> Result<bool, String> {
                 let (clean, out) = chain::export(&mut conn, &dir).await?;
                 print!("{out}");
                 Ok(clean)
+            }
+            chain::ChainCommand::Revoke { key_id } => {
+                let mut conn = connect(url).await?;
+                let (revoked, out) = chain::revoke(&mut conn, &key_id).await?;
+                print!("{out}");
+                Ok(revoked)
             }
         },
         Command::Client { command, url } => {

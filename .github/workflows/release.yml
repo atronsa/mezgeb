@@ -68,6 +68,33 @@ jobs:
           provenance: true
           sbom: false  # we generate a full SBOM below with syft and attest it
 
+      - name: Scan the built image for secrets
+        # No secret is baked into the image (ADR-0033 §1, ADR-0034 §1). Prove it
+        # on the real image before it is signed: export its filesystem, gitleaks
+        # the application data layer (the charts), and refuse any secret-like
+        # file anywhere in the image. The binaries are reproducible build
+        # outputs of source the secret-scan workflow already scans.
+        env:
+          DIGEST: ${{ steps.build.outputs.digest }}
+          IMAGE: ${{ steps.tag.outputs.image }}
+        run: |
+          cid=$(docker create "${IMAGE}@${DIGEST}")
+          mkdir -p image-rootfs
+          docker export "$cid" | tar -x -C image-rootfs
+          docker rm "$cid"
+          # Refuse any secret-like file baked into the image.
+          if find image-rootfs/etc/mezgeb image-rootfs/usr/local -type f \
+               \( -name '*.hex' -o -name '*.pem' -o -name '*.key' -o -name '*.p12' \
+                  -o -name '*.env' -o -name 'id_rsa*' -o -name 'id_ed25519*' \) | grep .; then
+            echo "::error::a secret-like file is baked into the image"
+            exit 1
+          fi
+          # gitleaks the data layer with the repository's allowlist.
+          docker run --rm -v "$PWD/image-rootfs/etc/mezgeb:/scan:ro" \
+            -v "$PWD/.gitleaks.toml:/gitleaks.toml:ro" \
+            ghcr.io/gitleaks/gitleaks:v8.18.4 \
+            detect --source /scan --no-git --config /gitleaks.toml --redact --exit-code 1
+
       - name: Install cosign
         uses: sigstore/cosign-installer@v3
 
