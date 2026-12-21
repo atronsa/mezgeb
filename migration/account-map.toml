@@ -1,0 +1,130 @@
+# Legacy account kind -> Mezgeb chart account.
+#
+# Every distinct legacy account kind in migration/production-types.toml has
+# exactly one entry here, and no entry names a kind that is not in that extract.
+# The scan in crates/ops/tests/migration_map.rs enforces both directions and
+# checks every `code` against charts/wallet-provider.toml. Prose:
+# docs/migration/account-mapping.md.
+#
+# Fields:
+#   legacy      the legacy account kind (matches production-types.toml)
+#   resolution  account -> maps to a Mezgeb chart account; `code` must be set
+#                          and must exist in the chart (and be active, unless
+#                          gap = true for a reserved code)
+#               derived -> not an account in Mezgeb; the value is derived, so
+#                          nothing migrates (e.g. a cached balance)
+#               dropped -> a legacy bookkeeping artifact with no Mezgeb
+#                          equivalent and no money behind it
+#   code        the four-digit chart code, for resolution = account
+#   control     true if the legacy account is one family with a sub-account per
+#               entity (customer, merchant, …); informational
+#   gap         true if the target code is reserved / not yet enabled
+#   notes       short rationale / open question
+
+[[map]]
+legacy = "customer_wallet"
+resolution = "account"
+code = 2010
+control = true
+notes = "Customer wallets, one sub-account per customer (2010:cust-<id>). The highest-volume mapping."
+
+[[map]]
+legacy = "merchant_balance"
+resolution = "account"
+code = 2030
+control = true
+notes = "Money owed to each merchant, net of fees (2030:merch-<id>)."
+
+[[map]]
+legacy = "bank_settlement_account"
+resolution = "account"
+code = 1010
+notes = "The partner-bank account holding customer and merchant money plus unswept fees."
+
+[[map]]
+legacy = "company_operating_account"
+resolution = "account"
+code = 1020
+notes = "The platform's own money, never mixed with customer funds."
+
+[[map]]
+legacy = "shareholder_capital"
+resolution = "account"
+code = 3010
+notes = "Owner capital put into the business (used by the opening balance)."
+
+[[map]]
+legacy = "fee_revenue"
+resolution = "account"
+code = 4010
+notes = "Payment fee revenue earned on merchant payments, reduced by refunded fees."
+
+[[map]]
+legacy = "pending_payout"
+resolution = "account"
+code = 2020
+control = true
+notes = "Customer funds committed to a withdrawal not yet sent (2020:wd-<id>)."
+
+[[map]]
+legacy = "payout_in_transit"
+resolution = "account"
+code = 9030
+control = true
+notes = "Customer payouts submitted to the bank, awaiting confirmation (9030:wdt-<id>)."
+
+[[map]]
+legacy = "pending_merchant_payout"
+resolution = "account"
+code = 2040
+control = true
+notes = "Merchant funds committed to a settlement not yet sent (2040:stl-<cycle>)."
+
+[[map]]
+legacy = "unidentified_receipts"
+resolution = "account"
+code = 9010
+control = true
+notes = "Money in the bank not yet matched to a customer or merchant (9010:sus-<id>)."
+
+[[map]]
+legacy = "unexplained_bank_debit"
+resolution = "account"
+code = 9040
+control = true
+notes = "A debit the ledger shows that the statement does not, parked by reconciliation (9040:sbd-<id>, ADR-0020)."
+
+[[map]]
+legacy = "disputed_funds"
+resolution = "account"
+code = 2060
+control = true
+notes = "Merchant funds held while a payer dispute is open (2060:dsp-<id>)."
+
+[[map]]
+legacy = "customer_goodwill_expense"
+resolution = "account"
+code = 5010
+notes = "Compensation paid from the platform's own money (worked entry E14). See transaction gap OQ-1 for the missing posting template."
+
+[[map]]
+legacy = "bank_charges_expense"
+resolution = "account"
+code = 5020
+notes = "Fees the partner bank charges, booked by reconciliation (ADR-0020)."
+
+# -- Gap: a reserved target ------------------------------------------------
+
+[[map]]
+legacy = "service_fee_revenue"
+resolution = "account"
+code = 4020
+gap = true
+notes = "GAP: 4020 is RESERVED (ADR-0014, no service fees enabled). Mapped to its reserved code so the account is fixed, but opening it is a reviewed chart change gated on OQ-2 (see transaction-map.toml service_fee_charged)."
+
+# -- Derived / dropped -----------------------------------------------------
+
+[[map]]
+legacy = "cached_wallet_balance"
+resolution = "derived"
+notes = "Not an account. Mezgeb derives every balance from the entries, so the legacy denormalised wallet-balance cache is not migrated. The replay (3.14) instead reconciles each derived Mezgeb wallet balance against the legacy cached value as its correctness check."

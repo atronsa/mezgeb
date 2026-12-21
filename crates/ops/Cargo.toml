@@ -14,6 +14,10 @@ proptest.workspace = true
 mezgeb-engine.workspace = true
 sqlx.workspace = true
 tokio.workspace = true
+# For the migration-map scan (crates/ops/tests/migration_map.rs): it loads the
+# legacy->Mezgeb mapping and the anonymised production extract.
+serde.workspace = true
+toml.workspace = true
 
 [lints]
 workspace = true
