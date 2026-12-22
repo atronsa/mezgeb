@@ -1,0 +1,149 @@
+# A small, anonymised legacy wallet-ledger snapshot, in the shape a source
+# adapter produces for `mezgeb-cli import` (step 3.14). It exercises the replay
+# end to end: an opening balance, a representative spread of template-mapped
+# transactions, and two deliberate exceptions — a type the mapping resolves to
+# an engine subsystem (a bank fee), and a transfer the legacy ledger allowed
+# that overdraws a wallet, which Mezgeb refuses under INV-8. Both are recorded
+# and explained, never faked.
+#
+# No PII: two numbered customers, one merchant, round demo amounts. Amounts are
+# in minor units (santim; 100 = 1.00 ETB). This file is also the worked example
+# the migration docs point at, and the input the acceptance test replays.
+
+ledger = "demo-wallet"
+opening_at = "2026-01-01T00:00:00Z"
+# The legacy total of replayed payment-fee revenue (account 4010), for the
+# §5 "fee revenue total matches" check.
+fee_revenue_total = 200
+
+# -- Opening balances: the bank holds what customers and the merchant are owed.
+[[opening]]
+account = "1010"
+side = "debit"
+amount = 60000
+
+[[opening]]
+account = "2010:cust-0001"
+side = "credit"
+amount = 30000
+
+[[opening]]
+account = "2010:cust-0002"
+side = "credit"
+amount = 20000
+
+[[opening]]
+account = "2030:merch-0001"
+side = "credit"
+amount = 10000
+
+# -- Replayed transactions (template-mapped) -------------------------------
+
+# cust-0001 tops up 100.00 from the bank.
+[[transaction]]
+id = "t001"
+type = "wallet_topup_bank"
+at = "2026-01-02T08:00:00Z"
+accounts = { customer_funds = "1010", customer_wallet = "2010:cust-0001" }
+amounts = { amount = 10000 }
+
+# cust-0001 sends 50.00 to cust-0002.
+[[transaction]]
+id = "t002"
+type = "p2p_send"
+at = "2026-01-03T09:00:00Z"
+accounts = { payer_wallet = "2010:cust-0001", payee_wallet = "2010:cust-0002" }
+amounts = { amount = 5000 }
+
+# cust-0002 pays merch-0001 80.00 with a 2.00 merchant fee.
+[[transaction]]
+id = "t003"
+type = "merchant_payment"
+at = "2026-01-04T10:00:00Z"
+accounts = { payer_wallet = "2010:cust-0002", merchant_balance = "2030:merch-0001", fee_revenue = "4010" }
+amounts = { amount = 8000, merchant_fee = 200 }
+metadata = { channel = "qr" }
+
+# cust-0001 withdraws 100.00 — the three-step payout lifecycle.
+[[transaction]]
+id = "t004"
+type = "withdrawal_requested"
+at = "2026-01-05T11:00:00Z"
+accounts = { customer_wallet = "2010:cust-0001", pending_withdrawal = "2020:wd-0001" }
+amounts = { amount = 10000 }
+
+[[transaction]]
+id = "t005"
+type = "withdrawal_sent"
+at = "2026-01-06T11:00:00Z"
+accounts = { pending_withdrawal = "2020:wd-0001", withdrawal_in_transit = "9030:wdt-0001" }
+amounts = { amount = 10000 }
+
+[[transaction]]
+id = "t006"
+type = "withdrawal_confirmed"
+at = "2026-01-07T11:00:00Z"
+accounts = { withdrawal_in_transit = "9030:wdt-0001", customer_funds = "1010" }
+amounts = { amount = 10000 }
+
+# -- Exceptions ------------------------------------------------------------
+
+# A bank fee. The mapping resolves bank_fee_charged to Mezgeb's reconciliation
+# subsystem (ADR-0020), not a client posting, so the importer does not replay
+# it; its known effect explains the 5020/1010 gap. Legacy lines:
+[[transaction]]
+id = "t007"
+type = "bank_fee_charged"
+at = "2026-01-08T12:00:00Z"
+lines = [
+    { account = "5020", side = "debit", amount = 50 },
+    { account = "1010", side = "credit", amount = 50 },
+]
+
+# cust-0002 sends 200.00 but has only 170.00. The legacy ledger allowed the
+# overdraft; Mezgeb refuses it (INV-8, wallets may not go negative). Recorded
+# and explained by its legacy lines, never forced through.
+[[transaction]]
+id = "t008"
+type = "p2p_send"
+at = "2026-01-09T13:00:00Z"
+accounts = { payer_wallet = "2010:cust-0002", payee_wallet = "2010:cust-0001" }
+amounts = { amount = 20000 }
+lines = [
+    { account = "2010:cust-0002", side = "debit", amount = 20000 },
+    { account = "2010:cust-0001", side = "credit", amount = 20000 },
+]
+
+# -- Legacy balances, for the per-account comparison (normal side, minor) --
+
+[[balance]]
+account = "1010"
+amount = 59950
+
+[[balance]]
+account = "2010:cust-0001"
+amount = 45000
+
+[[balance]]
+account = "2010:cust-0002"
+amount = -3000
+
+[[balance]]
+account = "2030:merch-0001"
+amount = 17800
+
+[[balance]]
+account = "4010"
+amount = 200
+
+[[balance]]
+account = "5020"
+amount = 50
+
+[[balance]]
+account = "2020:wd-0001"
+amount = 0
+
+[[balance]]
+account = "9030:wdt-0001"
+amount = 0

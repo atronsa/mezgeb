@@ -73,6 +73,7 @@
 
 mod chain;
 mod clients;
+mod import;
 mod migrate_lint;
 mod offline;
 mod recon;
@@ -97,7 +98,9 @@ const USAGE: &str = "usage: mezgeb-cli verify [--full] [--settle-seconds N] [--n
                      mezgeb-cli migrate --lint [--dir DIR]\n       \
                      mezgeb-cli ensure-partitions [--months N] [--database-url URL]\n       \
                      mezgeb-cli archive-partition --month YYYY-MM [--restore] [--database-url URL]\n       \
-                     mezgeb-cli prune-outbox --keep-days N [--database-url URL]";
+                     mezgeb-cli prune-outbox --keep-days N [--database-url URL]\n       \
+                     mezgeb-cli import --snapshot FILE --chart FILE [--mapping FILE] \
+                     [--client NAME] [--report FILE] [--database-url URL]";
 
 /// The parsed `verify` command.
 #[derive(Debug, PartialEq, Eq)]
@@ -171,6 +174,10 @@ enum Command {
     },
     Payout {
         command: settle::PayoutCommand,
+        url: Option<String>,
+    },
+    Import {
+        command: import::ImportCommand,
         url: Option<String>,
     },
 }
@@ -387,15 +394,29 @@ fn parse(args: &[String]) -> Result<Command, String> {
             let command = settle::parse_payout(&rest)?;
             Ok(Command::Payout { command, url })
         }
+        Some("import") => {
+            let mut rest = Vec::new();
+            let mut url = None;
+            while let Some(arg) = args.next() {
+                if arg == "--database-url" {
+                    url = Some(database_url(&mut args)?);
+                } else {
+                    rest.push(arg.clone());
+                }
+            }
+            let command = import::parse(&rest)?;
+            Ok(Command::Import { command, url })
+        }
         _ => Err(format!(
-            "{USAGE}\n{}\n{}\n{}\n{}\n{}\n{}\n{}",
+            "{USAGE}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}",
             clients::USAGE,
             chain::USAGE,
             offline::USAGE,
             recon::USAGE,
             statement::USAGE,
             settle::USAGE,
-            settle::PAYOUT_USAGE
+            settle::PAYOUT_USAGE,
+            import::USAGE
         )),
     }
 }
@@ -665,6 +686,12 @@ async fn run(command: Command) -> Result<bool, String> {
         Command::Payout { command, url } => {
             let mut conn = connect(url).await?;
             let (out, ok) = settle::run_payout(&mut conn, command, now()).await?;
+            print!("{out}");
+            Ok(ok)
+        }
+        Command::Import { command, url } => {
+            let mut conn = connect(url).await?;
+            let (out, ok) = import::run(&mut conn, command).await?;
             print!("{out}");
             Ok(ok)
         }
