@@ -1,0 +1,123 @@
+{
+  "__comment": "Mezgeb shadow-mode discrepancy dashboard as code (step 3.15, ADR-0038). Import into Grafana and pick a Prometheus datasource. It reads the gauges the `mezgeb-cli shadow-compare` job writes to a Prometheus textfile collector (mezgeb_shadow_*); the nightly job refreshes them. A healthy shadow shows every panel at zero.",
+  "annotations": { "list": [] },
+  "editable": true,
+  "schemaVersion": 39,
+  "title": "Mezgeb Shadow Mode",
+  "uid": "mezgeb-shadow",
+  "tags": ["mezgeb", "shadow", "migration"],
+  "time": { "from": "now-7d", "to": "now" },
+  "timepicker": {},
+  "templating": {
+    "list": [
+      {
+        "name": "datasource",
+        "label": "Prometheus",
+        "type": "datasource",
+        "query": "prometheus",
+        "current": {},
+        "hide": 0
+      }
+    ]
+  },
+  "panels": [
+    {
+      "type": "row",
+      "title": "Shadow comparison",
+      "gridPos": { "h": 1, "w": 24, "x": 0, "y": 0 }
+    },
+    {
+      "type": "stat",
+      "title": "Diverging accounts (total)",
+      "description": "Sum of all discrepancy classes at the last comparison. Zero is healthy.",
+      "datasource": { "type": "prometheus", "uid": "${datasource}" },
+      "gridPos": { "h": 6, "w": 6, "x": 0, "y": 1 },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              { "color": "green", "value": null },
+              { "color": "red", "value": 1 }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "options": { "colorMode": "background", "graphMode": "none", "reduceOptions": { "calcs": ["lastNotNull"] } },
+      "targets": [
+        { "refId": "A", "expr": "sum(mezgeb_shadow_discrepancies)" }
+      ]
+    },
+    {
+      "type": "stat",
+      "title": "Fee-total divergence",
+      "description": "1 if the fee-revenue total diverges from the old ledger.",
+      "datasource": { "type": "prometheus", "uid": "${datasource}" },
+      "gridPos": { "h": 6, "w": 6, "x": 6, "y": 1 },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              { "color": "green", "value": null },
+              { "color": "red", "value": 1 }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "options": { "colorMode": "background", "graphMode": "none", "reduceOptions": { "calcs": ["lastNotNull"] } },
+      "targets": [
+        { "refId": "A", "expr": "mezgeb_shadow_fee_divergence" }
+      ]
+    },
+    {
+      "type": "stat",
+      "title": "Accounts compared",
+      "datasource": { "type": "prometheus", "uid": "${datasource}" },
+      "gridPos": { "h": 6, "w": 6, "x": 12, "y": 1 },
+      "fieldConfig": { "defaults": { "unit": "short" }, "overrides": [] },
+      "options": { "colorMode": "none", "graphMode": "area", "reduceOptions": { "calcs": ["lastNotNull"] } },
+      "targets": [
+        { "refId": "A", "expr": "mezgeb_shadow_accounts_compared" }
+      ]
+    },
+    {
+      "type": "stat",
+      "title": "Last comparison age",
+      "description": "Time since the nightly shadow comparison last ran. A stale value means the job has stopped.",
+      "datasource": { "type": "prometheus", "uid": "${datasource}" },
+      "gridPos": { "h": 6, "w": 6, "x": 18, "y": 1 },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              { "color": "green", "value": null },
+              { "color": "red", "value": 172800 }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "options": { "colorMode": "value", "graphMode": "none", "reduceOptions": { "calcs": ["lastNotNull"] } },
+      "targets": [
+        { "refId": "A", "expr": "time() - mezgeb_shadow_last_run_timestamp_seconds" }
+      ]
+    },
+    {
+      "type": "timeseries",
+      "title": "Discrepancies by class",
+      "datasource": { "type": "prometheus", "uid": "${datasource}" },
+      "gridPos": { "h": 9, "w": 24, "x": 0, "y": 7 },
+      "fieldConfig": { "defaults": { "unit": "short" }, "overrides": [] },
+      "targets": [
+        { "refId": "A", "expr": "mezgeb_shadow_discrepancies", "legendFormat": "{{class}}" }
+      ]
+    }
+  ]
+}
