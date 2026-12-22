@@ -20,3 +20,4 @@ and the decision behind it.
 | [disaster-recovery.md](disaster-recovery.md) | Restoring the ledger from backups and proving it with verify; point-in-time restore; the monthly restore drill (step 3.10) |
 | [deploy.md](deploy.md) | Shipping a new version: the lock-safe-migration lint, the signed image, the health-gated blue/green deploy and rollback (step 3.11) |
 | [key-rotation.md](key-rotation.md) | Rotating and (on compromise) revoking the signing key, the offline issuer key, API credentials and database passwords (step 3.12) |
+| [shadow-mode.md](shadow-mode.md) | Running the nightly shadow comparison against a settled cutoff, and triaging each discrepancy class while Mezgeb shadows the old ledger (step 3.15) |
