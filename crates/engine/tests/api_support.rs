@@ -16,8 +16,8 @@ use mezgeb_core::{
 use mezgeb_engine::{
     AdjustmentStatus, LedgerCursor, NewAdjustment, Opened, Outcome, PgStore, PostOptions,
     account_by_reference, approve_adjustment, entry_record, entry_record_by_key, general_ledger,
-    general_ledger_page, get_account, get_adjustment, list_accounts, open_account_keyed,
-    reject_adjustment, request_adjustment, totals_at,
+    general_ledger_page, get_account, get_adjustment, line_count_at, list_accounts,
+    open_account_keyed, reject_adjustment, request_adjustment, totals_at,
 };
 use support::{Server, TestResult, uuid7};
 use uuid::Uuid;
@@ -126,6 +126,63 @@ async fn accounts_open_once_per_key_and_can_be_found() -> TestResult {
     assert_eq!(all.len() + rest.len(), 2);
     drop(conn);
     db.drop().await?;
+    Ok(())
+}
+
+/// `line_count_at` counts the lines touching an account at or before a time: the
+/// posting count a shadow-mode comparison (step 3.15) uses, and the comparison
+/// window that keeps asynchronous lag from looking like a discrepancy.
+#[tokio::test]
+async fn line_count_at_counts_lines_up_to_a_time() -> TestResult {
+    let Some(server) = Server::from_env()? else {
+        return Ok(());
+    };
+    let db = server.migrated().await?;
+    let client: ClientId = uuid7(0xc0c0).parse()?;
+    let mut store = PgStore::new(db.app_pool().await?, client);
+    let chart = Chart::from_toml(common::CHART)?;
+    store.open_account(id(1)?, &chart, "1010").await?;
+    store
+        .open_account(id(2)?, &chart, "2010:cust-abebe")
+        .await?;
+    let mut conn = db.app().await?;
+    let now = || async {
+        sqlx::query_scalar::<_, i64>(
+            "SELECT (extract(epoch FROM clock_timestamp()) * 1000000)::bigint",
+        )
+        .fetch_one(&mut db.app().await?)
+        .await
+    };
+
+    let before = Timestamp::from_micros(now().await?);
+    // Two postings: the wallet gets a line from each.
+    for n in 0..2u64 {
+        store
+            .post(
+                uuid7(200 + n).parse::<EntryId>()?,
+                EntryDraft::default()
+                    .debit(id(1)?, etb(100))
+                    .credit(id(2)?, etb(100)),
+            )
+            .await?;
+    }
+    let mid = Timestamp::from_micros(now().await? + 1);
+    // One more posting after the window.
+    store
+        .post(
+            uuid7(202).parse::<EntryId>()?,
+            EntryDraft::default()
+                .debit(id(1)?, etb(100))
+                .credit(id(2)?, etb(100)),
+        )
+        .await?;
+    let after = Timestamp::from_micros(now().await? + 1);
+
+    assert_eq!(line_count_at(&mut conn, id(2)?, before).await?, 0);
+    assert_eq!(line_count_at(&mut conn, id(2)?, mid).await?, 2);
+    assert_eq!(line_count_at(&mut conn, id(2)?, after).await?, 3);
+    // The bank account (1010) is debited by all three too.
+    assert_eq!(line_count_at(&mut conn, id(1)?, after).await?, 3);
     Ok(())
 }
 
