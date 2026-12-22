@@ -250,18 +250,7 @@ pub async fn totals_at(
     account: AccountId,
     time: Timestamp,
 ) -> Result<(i64, i64), LedgerError> {
-    // The newest entry recorded at or before `time`, as a sequence bound.
-    let boundary: Option<i64> = sqlx::query_scalar(
-        "SELECT sequence FROM journal_entries
-          WHERE recorded_time <= timestamptz 'epoch' + $1::bigint * interval '1 microsecond'
-          ORDER BY recorded_time DESC, sequence DESC
-          LIMIT 1",
-    )
-    .bind(time.as_micros())
-    .fetch_optional(&mut *conn)
-    .await
-    .map_err(db)?;
-    let Some(boundary) = boundary else {
+    let Some(boundary) = boundary_seq(conn, time).await? else {
         // Nothing was posted by then, so every account was empty.
         return Ok((0, 0));
     };
@@ -280,6 +269,49 @@ pub async fn totals_at(
     .await
     .map_err(db)?;
     Ok(totals.unwrap_or((0, 0)))
+}
+
+/// The posting sequence of the newest entry recorded at or before `time`, the
+/// shared "as of `time`" bound for point-in-time reads (INV-12 makes
+/// `recorded_time` strictly increase with the sequence). `None` if nothing was
+/// posted by then.
+async fn boundary_seq(
+    conn: &mut PgConnection,
+    time: Timestamp,
+) -> Result<Option<i64>, LedgerError> {
+    sqlx::query_scalar(
+        "SELECT sequence FROM journal_entries
+          WHERE recorded_time <= timestamptz 'epoch' + $1::bigint * interval '1 microsecond'
+          ORDER BY recorded_time DESC, sequence DESC
+          LIMIT 1",
+    )
+    .bind(time.as_micros())
+    .fetch_optional(&mut *conn)
+    .await
+    .map_err(db)
+}
+
+/// How many journal lines have touched `account` at or before `time`: the
+/// account's posting count for a point-in-time comparison (step 3.15). Counts
+/// lines, so an entry that debits and credits the same account counts twice,
+/// which matches how `totals_at` accumulates.
+pub async fn line_count_at(
+    conn: &mut PgConnection,
+    account: AccountId,
+    time: Timestamp,
+) -> Result<i64, LedgerError> {
+    let Some(boundary) = boundary_seq(conn, time).await? else {
+        return Ok(0);
+    };
+    let count: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM journal_lines WHERE account_id = $1 AND entry_seq <= $2",
+    )
+    .bind(account.as_uuid())
+    .bind(boundary)
+    .fetch_one(&mut *conn)
+    .await
+    .map_err(db)?;
+    Ok(count)
 }
 
 /// Who opened an account, if it was opened through a client.

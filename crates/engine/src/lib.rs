@@ -39,8 +39,8 @@ pub mod verification;
 pub mod verify;
 
 pub use accounts::{
-    Opened, account_by_reference, account_opener, get_account, list_accounts, open_account_keyed,
-    totals_at,
+    Opened, account_by_reference, account_opener, get_account, line_count_at, list_accounts,
+    open_account_keyed, totals_at,
 };
 pub use adjustments::{
     AdjustmentRequest, AdjustmentStatus, NewAdjustment, Outcome, approve_adjustment,

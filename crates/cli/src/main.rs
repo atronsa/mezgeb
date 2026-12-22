@@ -78,6 +78,7 @@ mod migrate_lint;
 mod offline;
 mod recon;
 mod settle;
+mod shadow;
 mod statement;
 
 use std::process::ExitCode;
@@ -100,7 +101,9 @@ const USAGE: &str = "usage: mezgeb-cli verify [--full] [--settle-seconds N] [--n
                      mezgeb-cli archive-partition --month YYYY-MM [--restore] [--database-url URL]\n       \
                      mezgeb-cli prune-outbox --keep-days N [--database-url URL]\n       \
                      mezgeb-cli import --snapshot FILE --chart FILE [--mapping FILE] \
-                     [--client NAME] [--report FILE] [--database-url URL]";
+                     [--client NAME] [--report FILE] [--database-url URL]\n       \
+                     mezgeb-cli shadow-compare --legacy FILE --chart FILE [--as-of RFC3339] \
+                     [--report FILE] [--metrics FILE] [--database-url URL]";
 
 /// The parsed `verify` command.
 #[derive(Debug, PartialEq, Eq)]
@@ -178,6 +181,10 @@ enum Command {
     },
     Import {
         command: import::ImportCommand,
+        url: Option<String>,
+    },
+    Shadow {
+        command: shadow::ShadowCommand,
         url: Option<String>,
     },
 }
@@ -407,8 +414,21 @@ fn parse(args: &[String]) -> Result<Command, String> {
             let command = import::parse(&rest)?;
             Ok(Command::Import { command, url })
         }
+        Some("shadow-compare") => {
+            let mut rest = Vec::new();
+            let mut url = None;
+            while let Some(arg) = args.next() {
+                if arg == "--database-url" {
+                    url = Some(database_url(&mut args)?);
+                } else {
+                    rest.push(arg.clone());
+                }
+            }
+            let command = shadow::parse(&rest)?;
+            Ok(Command::Shadow { command, url })
+        }
         _ => Err(format!(
-            "{USAGE}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}",
+            "{USAGE}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}\n{}",
             clients::USAGE,
             chain::USAGE,
             offline::USAGE,
@@ -416,7 +436,8 @@ fn parse(args: &[String]) -> Result<Command, String> {
             statement::USAGE,
             settle::USAGE,
             settle::PAYOUT_USAGE,
-            import::USAGE
+            import::USAGE,
+            shadow::USAGE
         )),
     }
 }
@@ -692,6 +713,12 @@ async fn run(command: Command) -> Result<bool, String> {
         Command::Import { command, url } => {
             let mut conn = connect(url).await?;
             let (out, ok) = import::run(&mut conn, command).await?;
+            print!("{out}");
+            Ok(ok)
+        }
+        Command::Shadow { command, url } => {
+            let mut conn = connect(url).await?;
+            let (out, ok) = shadow::run(&mut conn, command, now()).await?;
             print!("{out}");
             Ok(ok)
         }

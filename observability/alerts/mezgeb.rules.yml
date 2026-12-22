@@ -99,3 +99,33 @@ groups:
           summary: "Over 5% of requests are failing with 5xx"
           description: "The service is returning server errors at an elevated rate."
           runbook_url: "https://github.com/atronsa/mezgeb/blob/main/docs/runbooks/observability.md#high-error-rate"
+
+  # Shadow mode (step 3.15, ADR-0038). These read the gauges the nightly
+  # `mezgeb-cli shadow-compare` job writes to a Prometheus textfile collector.
+  # They are meaningful only while shadow mode is enabled; silence the group
+  # before shadow starts and after the client cuts over.
+  - name: mezgeb-shadow
+    rules:
+      - alert: MezgebShadowDiscrepancies
+        # The old and new ledger disagree on at least one account at the last
+        # comparison. Every discrepancy must be triaged (step 3.16 exit gate).
+        expr: sum(mezgeb_shadow_discrepancies) > 0 or mezgeb_shadow_fee_divergence > 0
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Shadow mode found a discrepancy"
+          description: "The nightly shadow comparison found at least one account whose balance, posting count or fee total differs between the old and new ledger. Triage each one."
+          runbook_url: "https://github.com/atronsa/mezgeb/blob/main/docs/runbooks/shadow-mode.md#discrepancies"
+
+      - alert: MezgebShadowComparisonStale
+        # No comparison recorded recently: the nightly job has stopped, so a
+        # divergence could go unnoticed.
+        expr: time() - mezgeb_shadow_last_run_timestamp_seconds > 172800 or absent(mezgeb_shadow_last_run_timestamp_seconds)
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: "The shadow comparison has not run in over two days"
+          description: "The nightly shadow-compare job is not recording runs. A silent stall means a divergence could go unnoticed while shadow mode is live."
+          runbook_url: "https://github.com/atronsa/mezgeb/blob/main/docs/runbooks/shadow-mode.md#comparison-stale"
