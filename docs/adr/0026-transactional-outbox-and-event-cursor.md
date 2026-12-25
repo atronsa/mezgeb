@@ -6,7 +6,7 @@
 |---|---|
 | Status | Proposed |
 | Date | 2026-12-18 |
-| Answers | Roadmap [3.06](../roadmap/phase-3-scale-and-integration/06-transactional-outbox.md) (§2, §3, §10); [ADR-0018](0018-hash-chain-and-signed-receipts.md) (the hash chain); [ADR-0022](0022-group-commit-batching.md) (the chain head is the posting serialization point); [2.07](../roadmap/phase-2-operations-and-security/07-rest-api-implementation.md) (REST API); INV-11, INV-12 |
+| Answers | Roadmap [3.06](../roadmap/phase-3-scale-and-integration/06-transactional-outbox.md) (§2, §3, §10); [ADR-0018](0018-tamper-evidence.md) (the hash chain); [ADR-0022](0022-group-commit-batching.md) (the chain head is the posting serialization point); [2.07](../roadmap/phase-2-operations-and-security/07-rest-api-implementation.md) (REST API); INV-11, INV-12 |
 | Implemented in | 3.06, in increments (outbox write, events API, retention job, chaos harness) |
 
 ## Context
@@ -39,7 +39,7 @@ Mezgeb already has the machinery to defuse that trap.
 
 - **The hash chain is a commit-ordered, gap-free counter.** Every posting ends,
   inside its own transaction, by locking the single `chain_heads` row
-  `FOR UPDATE` (`lock_head`, [ADR-0018](0018-hash-chain-and-signed-receipts.md)),
+  `FOR UPDATE` (`lock_head`, [ADR-0018](0018-tamper-evidence.md)),
   taking `position = head + 1`, writing `entry_chain(position, …)`, and moving
   the head — the lock held until commit (INV-11, one linear chain). Because the
   lock is held to commit, position *N+1*'s transaction cannot acquire the head
