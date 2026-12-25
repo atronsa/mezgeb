@@ -1,0 +1,15 @@
+# Load the dashboards shipped in observability/dashboards (mounted at
+# /var/lib/grafana/dashboards) on start — the ledger dashboard (3.09) and the
+# shadow-mode dashboard (3.15).
+apiVersion: 1
+
+providers:
+  - name: mezgeb
+    orgId: 1
+    folder: mezgeb
+    type: file
+    disableDeletion: false
+    allowUiUpdates: false
+    options:
+      path: /var/lib/grafana/dashboards
+      foldersFromFilesStructure: false
