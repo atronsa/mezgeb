@@ -6,7 +6,7 @@
 |---|---|
 | Status | Proposed |
 | Date | 2026-12-20 |
-| Answers | Roadmap [3.10](../roadmap/phase-3-scale-and-integration/10-backups-and-disaster-recovery.md) (all sections); [ADR-0001](0001-separate-service-own-database.md) (one database); [ADR-0018](0018-tamper-evidence-and-signing.md) and [2.09](../roadmap/phase-2-operations-and-security/09-audit-logging.md) (checkpoints, chain verify); [1.13](../roadmap/phase-1-core-engine/13-balance-verification.md) (balance verify); [ADR-0031](0031-observability-pull-based-prometheus.md) (checkpoint-age metric) |
+| Answers | Roadmap [3.10](../roadmap/phase-3-scale-and-integration/10-backups-and-disaster-recovery.md) (all sections); [ADR-0001](0001-separate-service-own-database.md) (one database); [ADR-0018](0018-tamper-evidence.md) and [2.09](../roadmap/phase-2-operations-and-security/09-audit-logging.md) (checkpoints, chain verify); [1.13](../roadmap/phase-1-core-engine/13-balance-verification.md) (balance verify); [ADR-0031](0031-observability-pull-based-prometheus.md) (checkpoint-age metric) |
 | Implemented in | 3.10 (backup config, restore-verify tooling, drill job, DR runbook); the timed drills run on the staging/reference environment |
 
 ## Context
@@ -17,7 +17,7 @@ loss of the primary loses at most a bounded window. Second, a restore must be
 **proven correct**, not assumed — and this ledger can prove it, because it already
 carries the machinery: balance verification ([1.13](../roadmap/phase-1-core-engine/13-balance-verification.md))
 shows the stored balances equal the journal, and the hash chains and signed
-checkpoints ([ADR-0018](0018-tamper-evidence-and-signing.md)) show the journal is
+checkpoints ([ADR-0018](0018-tamper-evidence.md)) show the journal is
 intact and matches a value fixed before the loss.
 
 This is **one database** ([ADR-0001](0001-separate-service-own-database.md)), not
