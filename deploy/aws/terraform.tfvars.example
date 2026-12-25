@@ -1,0 +1,27 @@
+# Copy to terraform.tfvars and fill in. terraform.tfvars is gitignored
+# (deploy/aws/.gitignore) so your values never land in the repo.
+
+# REQUIRED -------------------------------------------------------------------
+# Lock access to your own address. Find it with: curl -s https://checkip.amazonaws.com
+operator_cidr = "203.0.113.4/32"
+
+# An EXISTING EC2 key pair name in `region` (aws ec2 create-key-pair ...).
+key_name = "mezgeb-ops"
+
+# OPTIONAL (defaults shown) --------------------------------------------------
+# environment       = "staging"       # staging | reference | prod
+# region            = "eu-west-1"
+# backup_region     = "eu-central-1"  # MUST differ from region (off-site)
+# db_instance_type  = "m6i.xlarge"
+# app_instance_type = "m6i.large"
+# db_data_volume_gb = 100
+# enable_monitoring = true
+# offline_payments  = false
+
+# COST GUARDRAIL (strongly recommended before any paid run) ------------------
+# Set at least one email to arm the monthly budget; leaving it empty creates no
+# budget. The early alarm (default $2) catches any spend before the Activate
+# credits land; 80% actual and 100% forecast alarms track the limit.
+# budget_alert_emails       = ["you@example.com"]
+# budget_monthly_limit      = 50
+# budget_early_alert_amount = 2

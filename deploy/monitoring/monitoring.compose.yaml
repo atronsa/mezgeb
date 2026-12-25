@@ -1,0 +1,57 @@
+# Prometheus + Grafana for a mezgeb host (ADR-0031, pull-based).
+#
+# Prometheus scrapes the live service through the proxy (mezgeb-proxy:8080/
+# metrics), so it follows the active blue/green colour across a deploy without
+# reconfiguration, and loads the alert rules shipped in observability/. Grafana
+# auto-provisions the Prometheus datasource and the dashboards from
+# observability/dashboards. Runs on the same external `mezgeb-deploy` network as
+# the proxy and the app colours.
+#
+#   docker compose -f deploy/monitoring/monitoring.compose.yaml up -d
+#
+# Ports 9090 (Prometheus) and 3000 (Grafana) are opened to operator_cidr by the
+# Terraform security group when enable_monitoring is true. Set a real Grafana
+# admin password via the environment before first run.
+services:
+  prometheus:
+    image: prom/prometheus:v2.54.1
+    container_name: mezgeb-prometheus
+    restart: unless-stopped
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.retention.time=30d
+    ports:
+      - "9090:9090"
+    volumes:
+      - ./prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - ../../observability/alerts/mezgeb.rules.yml:/etc/prometheus/rules/mezgeb.rules.yml:ro
+      - prometheus-data:/prometheus
+    networks:
+      - deploy
+
+  grafana:
+    image: grafana/grafana:11.2.0
+    container_name: mezgeb-grafana
+    restart: unless-stopped
+    environment:
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:-admin}
+      GF_USERS_ALLOW_SIGN_UP: "false"
+    ports:
+      - "3000:3000"
+    volumes:
+      - ./grafana/provisioning:/etc/grafana/provisioning:ro
+      - ../../observability/dashboards:/var/lib/grafana/dashboards:ro
+      - grafana-data:/var/lib/grafana
+    depends_on:
+      - prometheus
+    networks:
+      - deploy
+
+networks:
+  deploy:
+    name: mezgeb-deploy
+    external: true
+
+volumes:
+  prometheus-data:
+  grafana-data:

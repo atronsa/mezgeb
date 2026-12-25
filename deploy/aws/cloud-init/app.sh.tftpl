@@ -1,0 +1,53 @@
+#!/usr/bin/env bash
+# cloud-init for the mezgeb app/proxy host: Docker + the deploy network, ready
+# for the nginx blue/green proxy and scripts/deploy.sh (ADR-0033 §5). The proxy
+# and monitoring compose files and the actual `deploy.sh --image <digest>` are
+# the runbook: docs/runbooks/aws-reference-env.md.
+set -euxo pipefail
+exec > >(tee /var/log/mezgeb-cloud-init.log) 2>&1
+export DEBIAN_FRONTEND=noninteractive
+
+echo "=== mezgeb app host bootstrap (${name}) ==="
+
+apt-get update
+apt-get install -y ca-certificates curl gnupg unzip jq git
+
+# AWS CLI v2
+curl -fsSL "https://awscli.amazonaws.com/awscli-exe-linux-x86_64.zip" -o /tmp/awscliv2.zip
+unzip -q /tmp/awscliv2.zip -d /tmp
+/tmp/aws/install --update
+
+# Docker CE + compose plugin (official repo)
+install -m 0755 -d /etc/apt/keyrings
+curl -fsSL https://download.docker.com/linux/debian/gpg -o /etc/apt/keyrings/docker.asc
+chmod a+r /etc/apt/keyrings/docker.asc
+echo "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/docker.asc] https://download.docker.com/linux/debian $(. /etc/os-release && echo "$VERSION_CODENAME") stable" \
+  > /etc/apt/sources.list.d/docker.list
+apt-get update
+apt-get install -y docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin
+systemctl enable --now docker
+usermod -aG docker admin || true
+
+# The shared network scripts/deploy.sh expects (DEPLOY_NET=mezgeb-deploy).
+docker network inspect mezgeb-deploy >/dev/null 2>&1 || docker network create mezgeb-deploy
+
+# ECR login helper, so `docker pull` uses the instance role (no stored keys).
+ECR_URL="${ecr_url}"
+REG="$${ECR_URL%%/*}"
+cat > /usr/local/bin/mezgeb-ecr-login <<ECRSH
+#!/usr/bin/env bash
+set -euo pipefail
+aws ecr get-login-password --region ${region} | docker login --username AWS --password-stdin "$REG"
+ECRSH
+chmod 755 /usr/local/bin/mezgeb-ecr-login
+/usr/local/bin/mezgeb-ecr-login || echo "ECR login deferred (no image pushed yet)"
+
+# Record the DB host for the runbook (used to build the DSN env for deploy.sh).
+echo "DB_PRIVATE_IP=${db_host}" > /etc/mezgeb-env
+
+echo "=== groundwork done. NEXT (runbook docs/runbooks/aws-reference-env.md): ==="
+echo "  1. copy deploy/ and observability/ to this host (git clone or rsync)"
+echo "  2. bring up the proxy:  docker compose -f deploy/aws/files/proxy.compose.yaml up -d"
+echo "  3. (monitoring) docker compose -f deploy/monitoring/monitoring.compose.yaml up -d"
+echo "  4. fetch DSN + signing key from Secrets Manager into the deploy env, then:"
+echo "     scripts/deploy.sh --image ${ecr_url}@sha256:<digest>"

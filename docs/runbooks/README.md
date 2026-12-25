@@ -21,3 +21,4 @@ and the decision behind it.
 | [deploy.md](deploy.md) | Shipping a new version: the lock-safe-migration lint, the signed image, the health-gated blue/green deploy and rollback (step 3.11) |
 | [key-rotation.md](key-rotation.md) | Rotating and (on compromise) revoking the signing key, the offline issuer key, API credentials and database passwords (step 3.12) |
 | [shadow-mode.md](shadow-mode.md) | Running the nightly shadow comparison against a settled cutoff, and triaging each discrepancy class while Mezgeb shadows the old ledger (step 3.15) |
+| [aws-reference-env.md](aws-reference-env.md) | Standing up the AWS reference/staging environment ([`deploy/aws`](../../deploy/aws)) so the parked RUNs and the Phase 3 exit gate can run: shadow run, rehearsal, restore and alert drills, zero-downtime-under-load (step 3.16) |
