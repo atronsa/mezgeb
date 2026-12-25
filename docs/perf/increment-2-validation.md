@@ -3,7 +3,7 @@
 [Performance targets](targets.md) · [Increment 1 validation](increment-1-validation.md) · [Roadmap 3.01](../roadmap/phase-3-scale-and-integration/01-performance-methodology.md)
 
 > **Functional smoke test, not a performance measurement** — same caveat as
-> [increment 1](increment-1-validation.md#increment-1--functional-validation-step-301):
+> [increment 1](increment-1-validation.md):
 > the figures below only confirm the paths run and the ledger stays correct.
 > Performance (baseline-v2, on reference hardware) is measured separately.
 
