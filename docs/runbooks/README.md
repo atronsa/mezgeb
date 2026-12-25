@@ -22,5 +22,6 @@ and the decision behind it.
 | [key-rotation.md](key-rotation.md) | Rotating and (on compromise) revoking the signing key, the offline issuer key, API credentials and database passwords (step 3.12) |
 | [shadow-mode.md](shadow-mode.md) | Running the nightly shadow comparison against a settled cutoff, and triaging each discrepancy class while Mezgeb shadows the old ledger (step 3.15) |
 | [aws-reference-env.md](aws-reference-env.md) | Standing up the AWS reference/staging environment ([`deploy/aws`](../../deploy/aws)) so the parked RUNs and the Phase 3 exit gate can run: shadow run, rehearsal, restore and alert drills, zero-downtime-under-load (step 3.16) |
+| [aws-bring-up-checklist.md](aws-bring-up-checklist.md) | The at-a-glance, tick-off run order for the AWS bring-up, mapped to the four Phase 3 gate conditions (shadow 14 days, performance, backups, alerts); companion to the reference-env runbook (step 3.16) |
 | [emergency-freeze.md](emergency-freeze.md) | Stop all postings safely — a suspected posting bug, an abused credential, a growing break — by client freeze or a database write-lock, and thaw again (step 4.03) |
 | [incident-response.md](incident-response.md) | When something is wrong in production: severity levels, roles, the detect→contain→recover→review loop, and which runbook owns which failure (step 4.03) |
