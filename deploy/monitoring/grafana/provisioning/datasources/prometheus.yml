@@ -1,0 +1,11 @@
+# Grafana datasource: the Prometheus running beside it on the mezgeb-deploy
+# network (ADR-0031).
+apiVersion: 1
+
+datasources:
+  - name: Prometheus
+    type: prometheus
+    access: proxy
+    url: http://mezgeb-prometheus:9090
+    isDefault: true
+    editable: false

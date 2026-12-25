@@ -1,0 +1,131 @@
+#!/usr/bin/env bash
+# cloud-init for the mezgeb database host: self-managed PostgreSQL 18 +
+# pgBackRest (ADR-0032). Does the secret-free groundwork only; the stateful and
+# secret-dependent steps (roles from db/init, stanza-create, first backup,
+# migrate) are the runbook: docs/runbooks/aws-reference-env.md.
+set -euxo pipefail
+exec > >(tee /var/log/mezgeb-cloud-init.log) 2>&1
+export DEBIAN_FRONTEND=noninteractive
+
+echo "=== mezgeb db host bootstrap (${name}) ==="
+
+# --- base packages + AWS CLI v2 --------------------------------------------
+apt-get update
+apt-get install -y ca-certificates curl gnupg lsb-release unzip jq
+curl -fsSL "https://awscli.amazonaws.com/awscli-exe-linux-x86_64.zip" -o /tmp/awscliv2.zip
+unzip -q /tmp/awscliv2.zip -d /tmp
+/tmp/aws/install --update
+
+# --- data volume: format once, mount persistently at /var/lib/postgresql ----
+# Done BEFORE installing PostgreSQL so the cluster is created on the volume.
+DEV="${data_device}"
+for i in $(seq 1 30); do [ -b "$DEV" ] && break; sleep 2; done
+if ! blkid "$DEV"; then mkfs.ext4 -L pgdata "$DEV"; fi
+mkdir -p /var/lib/postgresql
+grep -q "LABEL=pgdata" /etc/fstab || echo "LABEL=pgdata /var/lib/postgresql ext4 defaults,noatime 0 2" >> /etc/fstab
+mount -a
+
+# --- PostgreSQL 18 + pgBackRest from PGDG -----------------------------------
+install -d /usr/share/postgresql-common/pgdg
+curl -fsSL https://www.postgresql.org/media/keys/ACCC4CF8.asc \
+  -o /usr/share/postgresql-common/pgdg/apt.postgresql.org.asc
+echo "deb [signed-by=/usr/share/postgresql-common/pgdg/apt.postgresql.org.asc] https://apt.postgresql.org/pub/repos/apt $(lsb_release -cs)-pgdg main" \
+  > /etc/apt/sources.list.d/pgdg.list
+apt-get update
+apt-get install -y postgresql-18 pgbackrest
+# chown in case the mount changed ownership of the fresh volume
+chown -R postgres:postgres /var/lib/postgresql
+
+# --- pgBackRest repository config (NO secrets; cipher pass comes at runtime) -
+install -d -o postgres -g postgres /var/log/pgbackrest /var/spool/pgbackrest
+cat > /etc/pgbackrest/pgbackrest.conf <<'PGBR'
+[global]
+repo1-type=s3
+repo1-s3-bucket=${backup_bucket}
+repo1-s3-endpoint=s3.${backup_region}.amazonaws.com
+repo1-s3-region=${backup_region}
+repo1-path=/mezgeb
+repo1-cipher-type=aes-256-cbc
+repo1-retention-full=4
+repo1-retention-diff=14
+process-max=4
+compress-type=zst
+compress-level=3
+start-fast=y
+archive-async=y
+spool-path=/var/spool/pgbackrest
+repo1-bundle=y
+log-level-console=info
+log-level-file=detail
+log-path=/var/log/pgbackrest
+
+[global:archive-push]
+compress-level=3
+
+[mezgeb]
+pg1-path=${pg_data_dir}
+pg1-port=5432
+pg1-user=postgres
+PGBR
+chown postgres:postgres /etc/pgbackrest/pgbackrest.conf
+chmod 640 /etc/pgbackrest/pgbackrest.conf
+
+# --- archiving settings included from the cluster's conf.d ------------------
+cat > /etc/postgresql/18/main/conf.d/10-mezgeb-backup.conf <<'PGC'
+listen_addresses = '*'
+wal_level = replica
+archive_mode = on
+archive_command = 'pgbackrest --stanza=mezgeb archive-push %p'
+archive_timeout = 60s
+max_wal_senders = 3
+wal_keep_size = 1024
+PGC
+
+# Allow the app host's subnet to connect (roles still authenticate by password).
+echo "host all all ${app_subnet_cidr} scram-sha-256" >> /etc/postgresql/18/main/pg_hba.conf
+
+# --- make the repository cipher pass available to the server at boot --------
+# A oneshot unit fetches it from Secrets Manager into a root-only EnvironmentFile
+# that the postgresql service reads, so archive_command can decrypt/encrypt. No
+# secret is written to disk by Terraform or stored in the image.
+cat > /usr/local/bin/mezgeb-pgbackrest-env <<'ENVSH'
+#!/usr/bin/env bash
+set -euo pipefail
+PASS="$(aws secretsmanager get-secret-value --region ${region} \
+  --secret-id ${cipher_secret} --query SecretString --output text)"
+umask 077
+printf 'PGBACKREST_REPO1_CIPHER_PASS=%s\n' "$PASS" > /etc/pgbackrest/pgbackrest.env
+chown postgres:postgres /etc/pgbackrest/pgbackrest.env
+ENVSH
+chmod 750 /usr/local/bin/mezgeb-pgbackrest-env
+
+cat > /etc/systemd/system/mezgeb-pgbackrest-env.service <<'UNIT'
+[Unit]
+Description=Fetch pgBackRest cipher pass into an EnvironmentFile
+Before=postgresql@18-main.service
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/mezgeb-pgbackrest-env
+RemainAfterExit=yes
+
+[Install]
+WantedBy=multi-user.target
+UNIT
+
+install -d /etc/systemd/system/postgresql@18-main.service.d
+cat > /etc/systemd/system/postgresql@18-main.service.d/override.conf <<'DROP'
+[Service]
+EnvironmentFile=-/etc/pgbackrest/pgbackrest.env
+DROP
+
+systemctl daemon-reload
+systemctl enable mezgeb-pgbackrest-env.service
+
+echo "=== groundwork done. NEXT (runbook docs/runbooks/aws-reference-env.md): ==="
+echo "  1. aws secretsmanager put-secret-value for pgbackrest/cipher-pass and the db DSNs"
+echo "  2. apply db/init/*.sql to create roles; set role passwords to match the DSNs"
+echo "  3. systemctl start mezgeb-pgbackrest-env && restart postgresql@18-main"
+echo "  4. sudo -u postgres pgbackrest --stanza=mezgeb stanza-create && --type=full backup && check"

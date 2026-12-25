@@ -1,0 +1,29 @@
+# The reverse proxy, for the AWS app host (ADR-0033 §5).
+#
+# Unlike deploy/deploy.compose.yaml (the laptop demo), this does NOT run a local
+# PostgreSQL: on AWS the database is the separate self-managed db host. Only the
+# proxy stays put here; scripts/deploy.sh starts and swaps the mezgeb-api blue/
+# green colours beside it on the shared `mezgeb-deploy` network (created by the
+# app host's cloud-init, hence `external: true`).
+#
+#   docker compose -f deploy/aws/files/proxy.compose.yaml up -d
+#   scripts/deploy.sh --image <ecr-url>@sha256:<digest>
+#
+# Paths are relative to this file, so run compose from anywhere in the repo.
+services:
+  proxy:
+    image: nginx:1.27-alpine
+    container_name: mezgeb-proxy
+    restart: unless-stopped
+    ports:
+      - "8080:8080"
+    volumes:
+      - ../../proxy/nginx.conf:/etc/nginx/nginx.conf:ro
+      - ../../proxy/active:/etc/nginx/active:ro
+    networks:
+      - deploy
+
+networks:
+  deploy:
+    name: mezgeb-deploy
+    external: true
