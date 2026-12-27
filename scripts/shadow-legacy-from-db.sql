@@ -17,11 +17,10 @@
 -- and metrics/report output run end to end. The harness then perturbs the file
 -- to prove a discrepancy is detected and classified.
 --
+-- Run with -tA (tuples-only + unaligned) so stdout is pure TOML. Do NOT add a
+-- \pset meta-command here: psql echoes a confirmation line for it (e.g.
+-- "Output format is unaligned.") which lands as line 1 and corrupts the TOML.
 --   psql -U postgres -d mezgeb -tA -f scripts/shadow-legacy-from-db.sql > legacy.toml
-
-\pset tuples_only on
-\pset format unaligned
-\pset footer off
 
 WITH latest AS (
     SELECT DISTINCT ON (l.account_id)

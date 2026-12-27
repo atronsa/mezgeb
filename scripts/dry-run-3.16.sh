@@ -55,6 +55,7 @@ export COMPOSE_PROFILES=api   # so `compose run migrate` can use the profiled bu
 PG_URL_OWNER="postgres://mezgeb_owner:mezgeb_owner@postgres:5432/mezgeb"
 PG_URL_APP="postgres://mezgeb_app:mezgeb_app@postgres:5432/mezgeb"
 PG_URL_ADMIN="postgres://mezgeb_admin:mezgeb_admin@postgres:5432/mezgeb"
+PG_URL_VERIFIER="postgres://mezgeb_verifier:mezgeb_verifier@postgres:5432/mezgeb"
 
 PASS=0; FAIL=0
 step() { printf '\n\033[1m== %s ==\033[0m\n' "$*"; }
@@ -115,9 +116,12 @@ fi
 
 # --- 3. verify balances and the hash chain ----------------------------------
 step "3. Verify balances (--full) and the hash chain (--chain)"
-if cli "$PG_URL_APP" verify --full 2>&1 | tee "$OUT/03-verify-full.log"; then
+# verify runs as mezgeb_verifier: `--full` records a row in verification_checkpoints,
+# and only mezgeb_verifier is granted SELECT,INSERT there (migrations/0004, and how
+# scripts/chaos*.sh and scripts/restore-verify.sh run it). mezgeb_app cannot write it.
+if cli "$PG_URL_VERIFIER" verify --full 2>&1 | tee "$OUT/03-verify-full.log"; then
   ok "balances equal the journal (INV)"; else bad "balance verify failed"; fi
-if cli "$PG_URL_APP" verify --chain 2>&1 | tee "$OUT/03-verify-chain.log"; then
+if cli "$PG_URL_VERIFIER" verify --chain 2>&1 | tee "$OUT/03-verify-chain.log"; then
   ok "hash chain intact"; else bad "chain verify failed"; fi
 
 # --- 4. idempotency: a second replay changes nothing ------------------------
